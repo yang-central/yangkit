@@ -130,6 +130,35 @@ public class LenientValidationBehaviorTest {
                 "invalid identityref must still be reported in lenient mode: " + lenient);
     }
 
+    @Test
+    public void emptyBitsValue_isValid() throws Exception {
+        ValidatorResult result = parse("{\"test-lenient:root\":{\"alarm-state\":\"\"}}", false);
+
+        assertTrue(isOk(result), "an empty bits value means no bits are set: " + result);
+    }
+
+    @Test
+    public void identityrefMustDeriveFromEveryDeclaredBaseInStrictAndLenientModes() throws Exception {
+        String identityref =
+                "{\"test-lenient:root\":{\"sub-class\":\"test-lenient:dual-mode\"}}";
+
+        assertTrue(
+                isOk(parse(identityref, false)),
+                "identity derived from every base must be accepted in strict mode");
+        assertTrue(
+                isOk(parse(identityref, true)),
+                "identity derived from every base must be accepted in lenient mode");
+    }
+
+    @Test
+    public void identityrefMatchingOnlySubsetOfBasesIsRejectedInStrictAndLenientModes() throws Exception {
+        String identityref =
+                "{\"test-lenient:root\":{\"sub-class\":\"test-lenient:transceiver-mode\"}}";
+
+        assertTrue(hasRecords(parse(identityref, false)), "subset match must be rejected in strict mode");
+        assertTrue(hasRecords(parse(identityref, true)), "subset match must be rejected in lenient mode");
+    }
+
     // ------------------------------------------------------------------
     // inactive node (if-feature disabled via YANG Library)
     // ------------------------------------------------------------------
