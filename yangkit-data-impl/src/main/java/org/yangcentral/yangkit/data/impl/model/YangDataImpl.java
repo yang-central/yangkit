@@ -255,12 +255,15 @@ public abstract class YangDataImpl<S extends SchemaNode> extends YangAbstractDat
 
             YangXPath yangDataXPath = leafRef.getEffectivePath()
                     .getXPathExpression();
-                Object contextNode = YangDataUtil.getXpathContextData(this);
-                Object result = yangDataXPath.evaluate(contextNode);
+            Object contextNode = YangDataUtil.getXpathContextData(this);
+            Object result = yangDataXPath.evaluate(contextNode);
             List<YangData<?>> nodeSet = (List<YangData<?>>) result;
-                if (nodeSet.isEmpty()
-                    && getPartialDataFilter() != null
-                    && hasMissingDependencies(yangDataXPath.getRootExpr(), yangDataXPath, contextNode)) {
+            String partialDataFilter = getPartialDataFilter();
+            if (nodeSet.isEmpty()
+                    && partialDataFilter != null
+                    && hasMissingDependencies(yangDataXPath.getRootExpr(), yangDataXPath, contextNode)
+                    && !YangAbstractDataContainer.isWithinPartialSelection(
+                            leafRef.getReferencedNode(), partialDataFilter)) {
                 return validatorResultBuilder.build();
             }
             boolean findMatched = findValueMatched(nodeSet, (TypedData<?,?>) this);
@@ -320,7 +323,12 @@ public abstract class YangDataImpl<S extends SchemaNode> extends YangAbstractDat
 
     private String getPartialDataFilter() {
         YangDataDocument document = getContext().getDocument();
-        return document == null ? null : document.getPartialDataFilter();
+        String filter = document == null ? null : document.getPartialDataFilter();
+        return filter != null
+                        && YangAbstractDataContainer.isValidPartialDataFilter(
+                                filter, getSchemaNode().getContext().getSchemaContext())
+                ? filter
+                : null;
     }
 
     private boolean hasMissingDependencies(

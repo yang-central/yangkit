@@ -32,6 +32,11 @@ module test-lenient {
     base mode-base;
   }
 
+  identity dual-mode {
+    base mode-base;
+    base alternate-mode-base;
+  }
+
   container root {
     description "root";
 

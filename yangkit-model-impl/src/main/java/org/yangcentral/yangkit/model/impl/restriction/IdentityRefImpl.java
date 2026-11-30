@@ -59,11 +59,11 @@ public class IdentityRefImpl extends RestrictionImpl<QName> implements IdentityR
          } else {
             for (Base base : this.bases) {
                Identity baseIdentity = base.getIdentity();
-               if (baseIdentity != null && identity.isDerivedOrSelf(baseIdentity)) {
-                  return true;
+               if (baseIdentity == null || !identity.isDerivedOrSelf(baseIdentity)) {
+                  return false;
                }
             }
-            return false;
+            return true;
          }
       }
    }

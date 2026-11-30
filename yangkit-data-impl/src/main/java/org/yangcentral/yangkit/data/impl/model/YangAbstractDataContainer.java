@@ -575,11 +575,11 @@ public class YangAbstractDataContainer implements YangDataContainer {
                     }
 
                     int size = matchedData.size();
-                        String partialDataFilter = getPartialDataFilter();
-                        boolean minimumApplies =
+                    String partialDataFilter = getPartialDataFilter();
+                    boolean minimumApplies =
                             partialDataFilter == null
-                                || isWithinPartialSelection(schemaNode, partialDataFilter);
-                        if((minimumApplies && size < minElements) || size > maxElements){
+                                    || isWithinPartialSelection(schemaNode, partialDataFilter);
+                    if((minimumApplies && size < minElements) || size > maxElements){
                         ValidatorRecordBuilder<AbsolutePath,YangData<?>> validatorRecordBuilder =
                                 new ValidatorRecordBuilder<>();
                         validatorRecordBuilder.setErrorTag(ErrorTag.OPERATION_FAILED);
@@ -613,18 +613,21 @@ public class YangAbstractDataContainer implements YangDataContainer {
         return document == null ? null : document.getPartialDataFilter();
     }
 
-    private boolean isWithinPartialSelection(SchemaNode schemaNode, String filter) {
+    static boolean isWithinPartialSelection(SchemaNode schemaNode, String filter) {
+        if (schemaNode == null) {
+            return true;
+        }
+        org.yangcentral.yangkit.model.api.schema.YangSchemaContext schemaContext =
+                schemaNode.getContext().getSchemaContext();
+        if (!isValidPartialDataFilter(filter, schemaContext)) {
+            return true;
+        }
         List<FilterPathStep> filterSteps =
                 FILTER_PATH_CACHE.computeIfAbsent(filter, YangAbstractDataContainer::parseFilterPath);
-        if (filterSteps.isEmpty()) {
-            return false;
-        }
         List<QName> schemaPath = getEffectiveSchemaPath(schemaNode);
         if (schemaPath.isEmpty()) {
             return false;
         }
-        org.yangcentral.yangkit.model.api.schema.YangSchemaContext schemaContext =
-                schemaNode.getContext().getSchemaContext();
         List<String> namespaces = new ArrayList<>();
         String currentNamespace = null;
         for (FilterPathStep step : filterSteps) {
@@ -653,7 +656,29 @@ public class YangAbstractDataContainer implements YangDataContainer {
         return false;
     }
 
-    private List<QName> getEffectiveSchemaPath(SchemaNode schemaNode) {
+    static boolean isValidPartialDataFilter(
+            String filter, org.yangcentral.yangkit.model.api.schema.YangSchemaContext schemaContext) {
+        if (filter == null || schemaContext == null) {
+            return false;
+        }
+        List<FilterPathStep> filterSteps =
+                FILTER_PATH_CACHE.computeIfAbsent(filter, YangAbstractDataContainer::parseFilterPath);
+        if (filterSteps.isEmpty()) {
+            return false;
+        }
+        String currentNamespace = null;
+        for (FilterPathStep step : filterSteps) {
+            if (step.prefix != null && !step.prefix.isEmpty()) {
+                currentNamespace = resolvePrefixNamespace(step.prefix, schemaContext);
+            }
+            if (currentNamespace == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<QName> getEffectiveSchemaPath(SchemaNode schemaNode) {
         if (schemaNode instanceof Augment) {
             SchemaPath targetPath = ((Augment) schemaNode).getTargetPath();
             return targetPath != null && targetPath.isAbsolute()

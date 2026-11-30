@@ -53,6 +53,18 @@ public class JsonCodecNotificationsTest {
   }
 
   @Test
+  public void invalidPartialDataFilterDoesNotSkipMandatoryValidation() throws Exception {
+    String payload = "{\"filtered-test:item\":{\"stats\":{\"sample\":[\"one\",\"two\"]}}}";
+    for (String filter : new String[] {"/filtered-test:item/stats[", "filtered-test:item/stats"}) {
+      org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+          parseFilteredFixture(payload, new ValidatorResultBuilder());
+      document.setPartialDataFilter(filter);
+
+      assertFalse(document.validate().isOk(), "invalid filter must retain full validation: " + filter);
+    }
+  }
+
+  @Test
   public void filteredYangPushFragmentStillRejectsFalseWhenWithPresentDependency() throws Exception {
     org.yangcentral.yangkit.data.api.model.YangDataDocument document =
         parseFilteredFixture(
@@ -102,6 +114,23 @@ public class JsonCodecNotificationsTest {
     org.yangcentral.yangkit.data.api.model.YangDataDocument plain =
         parseModuleDocument(module, "ln-test", "{\"ln-test:plain\":{\"id\":\"a\",\"ref\":\"x\"}}");
     assertFalse(plain.validate().isOk());
+  }
+
+  @Test
+  public void filteredPayloadStillRequiresMissingLeafrefTargetWithinSelection() throws Exception {
+    String module = "module filtered-leafref-test { yang-version 1.1; "
+        + "namespace urn:filtered-leafref-test; prefix fl; "
+        + "container root { leaf target { type string; } "
+        + "leaf ref { type leafref { path ../target; } } } }";
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseModuleDocument(
+            module,
+            "filtered-leafref-test",
+            "{\"filtered-leafref-test:root\":{\"ref\":\"missing\"}}");
+
+    document.setPartialDataFilter("/filtered-leafref-test:root");
+
+    assertFalse(document.validate().isOk());
   }
 
   @Test
