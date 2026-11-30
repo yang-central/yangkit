@@ -26,6 +26,154 @@ import static org.junit.jupiter.api.Assertions.*;
 public class JsonCodecNotificationsTest {
 
   @Test
+  public void filteredYangPushFragmentDefersOnlyMissingConditionContext() throws Exception {
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseFilteredFixture(
+          "{\"filtered-test:item\":{\"stats\":{\"value\":1,\"sample\":[\"one\",\"two\"]}}}",
+            new ValidatorResultBuilder());
+
+    assertFalse(document.validate().isOk());
+    document.setPartialDataFilter("/filtered-test:item/stats");
+    assertTrue(document.validate().isOk());
+  }
+
+  @Test
+  public void filteredYangPushFragmentStillRequiresSelectedMandatoryData() throws Exception {
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseFilteredFixture(
+          "{\"filtered-test:item\":{\"stats\":{\"sample\":[\"one\",\"two\"]}}}",
+          new ValidatorResultBuilder());
+
+    document.setPartialDataFilter("/filtered-test:item/stats");
+
+    assertFalse(document.validate().isOk());
+  }
+
+  @Test
+  public void invalidPartialDataFilterDoesNotSkipMandatoryValidation() throws Exception {
+    String payload = "{\"filtered-test:item\":{\"stats\":{\"sample\":[\"one\",\"two\"]}}}";
+    for (String filter : new String[] {"/filtered-test:item/stats[", "filtered-test:item/stats"}) {
+      org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+          parseFilteredFixture(payload, new ValidatorResultBuilder());
+      document.setPartialDataFilter(filter);
+
+      assertFalse(document.validate().isOk(), "invalid filter must retain full validation: " + filter);
+    }
+  }
+
+  @Test
+  public void filteredYangPushFragmentStillRejectsFalseWhenWithPresentDependency() throws Exception {
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseFilteredFixture(
+          "{\"filtered-test:item\":{\"kind\":\"disabled\",\"stats\":{\"value\":1,\"sample\":[\"one\",\"two\"]}}}",
+            new ValidatorResultBuilder());
+
+    document.setPartialDataFilter("/filtered-test:item/stats");
+
+    assertFalse(document.validate().isOk());
+  }
+
+  @Test
+  public void filteredYangPushFragmentStillRejectsInvalidSelectedValues() throws Exception {
+    ValidatorResultBuilder parseResult = new ValidatorResultBuilder();
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseFilteredFixture(
+          "{\"filtered-test:item\":{\"stats\":{\"value\":300,\"sample\":[\"one\",\"two\"]}}}",
+          parseResult);
+
+    document.setPartialDataFilter("/filtered-test:item/stats");
+
+    assertFalse(parseResult.build().isOk());
+    assertFalse(document.validate().isOk());
+  }
+
+  @Test
+  public void filteredYangPushFragmentStillEnforcesSelectedMinElements() throws Exception {
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseFilteredFixture(
+            "{\"filtered-test:item\":{\"stats\":{\"value\":1,\"sample\":[\"one\"]}}}",
+            new ValidatorResultBuilder());
+
+    document.setPartialDataFilter("/filtered-test:item/stats");
+
+    assertFalse(document.validate().isOk());
+  }
+
+  @Test
+  public void notificationLeafrefToDatastoreIsNotRequiredInMessage() throws Exception {
+    String module = "module ln-test { yang-version 1.1; namespace urn:ln-test; prefix ln; "
+        + "container cfg { leaf id { type string; } } "
+        + "notification started { leaf ref { type leafref { path \"/ln:cfg/ln:id\"; } } } "
+        + "container plain { leaf id { type string; } leaf ref { type leafref { path \"../id\"; } } } }";
+    org.yangcentral.yangkit.data.api.model.YangDataDocument notif =
+        parseModuleDocument(module, "ln-test", "{\"ln-test:started\":{\"ref\":\"x\"}}");
+    assertTrue(notif.validate().isOk(), notif.validate().toString());
+    org.yangcentral.yangkit.data.api.model.YangDataDocument plain =
+        parseModuleDocument(module, "ln-test", "{\"ln-test:plain\":{\"id\":\"a\",\"ref\":\"x\"}}");
+    assertFalse(plain.validate().isOk());
+  }
+
+  @Test
+  public void filteredPayloadStillRequiresMissingLeafrefTargetWithinSelection() throws Exception {
+    String module = "module filtered-leafref-test { yang-version 1.1; "
+        + "namespace urn:filtered-leafref-test; prefix fl; "
+        + "container root { leaf target { type string; } "
+        + "leaf ref { type leafref { path ../target; } } } }";
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        parseModuleDocument(
+            module,
+            "filtered-leafref-test",
+            "{\"filtered-leafref-test:root\":{\"ref\":\"missing\"}}");
+
+    document.setPartialDataFilter("/filtered-leafref-test:root");
+
+    assertFalse(document.validate().isOk());
+  }
+
+  private org.yangcentral.yangkit.data.api.model.YangDataDocument parseModuleDocument(
+      String module, String name, String payload) throws Exception {
+    org.yangcentral.yangkit.register.YangStatementImplRegister.registerImpl();
+    YangSchemaContext context =
+        org.yangcentral.yangkit.register.YangStatementRegister.getInstance().getSchemeContextInstance();
+    YangYinParser.parse(
+        new java.io.ByteArrayInputStream(module.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+        name + ".yang",
+        context);
+    assertTrue(context.validate().isOk());
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        new org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonParser(context)
+            .parse(new ObjectMapper().readTree("{\"data\":" + payload + "}"), new ValidatorResultBuilder());
+    document.update();
+    return document;
+  }
+
+  private org.yangcentral.yangkit.data.api.model.YangDataDocument parseFilteredFixture(
+      String payload, ValidatorResultBuilder result) throws Exception {
+    String module =
+        "module filtered-test { yang-version 1.1; namespace urn:filtered-test; prefix ft; "
+        + "container item { leaf kind { type string; mandatory true; } leaf flag { type string; } "
+        + "container stats { when \"../kind = 'enabled' and ../flag = 'yes'\"; "
+            + "leaf value { type uint8; mandatory true; } "
+            + "leaf-list sample { type string; min-elements 2; } } } }";
+    org.yangcentral.yangkit.register.YangStatementImplRegister.registerImpl();
+    YangSchemaContext context =
+        org.yangcentral.yangkit.register.YangStatementRegister
+            .getInstance()
+            .getSchemeContextInstance();
+    YangYinParser.parse(
+        new java.io.ByteArrayInputStream(
+            module.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+        "filtered-test.yang",
+        context);
+    assertTrue(context.validate().isOk());
+    org.yangcentral.yangkit.data.api.model.YangDataDocument document =
+        new org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonParser(context)
+            .parse(new ObjectMapper().readTree("{\"data\":" + payload + "}"), result);
+    document.update();
+    return document;
+  }
+
+  @Test
   public void valid_pushUpdate_notification() throws DocumentException, IOException, YangParserException {
     YangSchemaContext schemaContext = loadNotificationSchemaContext();
     JsonNode jsonElement = loadJson("notification/pushupdate/json/valid_pu_notification.json");
