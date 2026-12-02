@@ -1,0 +1,37 @@
+{
+  "data": {
+    "@": {
+      "insa-annotation:comment": "document-level"
+    },
+    "insa-annotation:network": {
+      "@": {
+        "insa-annotation:comment": "container-level"
+      },
+      "name": "main-network",
+      "@name": {
+        "insa-annotation:comment": "leaf-level"
+      },
+      "id": 3,
+      "tags": ["core", "edge"],
+      "@tags": [
+        null,
+        {
+          "insa-annotation:comment": "tag-edge-level"
+        }
+      ],
+      "nodes": [
+        {
+          "@": {
+            "insa-annotation:comment": "list-entry-level"
+          },
+          "id": "node1",
+          "enabled": true
+        },
+        {
+          "id": "node2",
+          "enabled": false
+        }
+      ]
+    }
+  }
+}

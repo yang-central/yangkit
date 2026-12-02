@@ -1,0 +1,25 @@
+module insa-annotation-anyxml {
+    yang-version 1.1;
+    namespace "urn:ietf:params:xml:ns:yang:insa-annotation-anyxml";
+    prefix ianx;
+
+    organization "yangkit";
+    description
+        "Module used to pin down the annotation placement rule for anyxml
+         (RFC 7952 section 5.2.3: the annotation is a sibling member).";
+
+    revision 2026-09-20 {
+        description "Initial version.";
+    }
+
+    container root {
+        description "Root container.";
+
+        anyxml payload {
+            description
+                "anyxml node. Its annotation must be emitted as a sibling member
+                 \"@payload\", independently of how (or whether) the anyxml value
+                 itself is serialized.";
+        }
+    }
+}
