@@ -1,0 +1,19 @@
+module test-lenient-unknown {
+  namespace "urn:test:lenient-unknown";
+  prefix tlu;
+
+  feature never {
+    description "Feature that is deliberately not enabled, so 'disabled' is inactive.";
+  }
+
+  container top {
+    leaf name {
+      type string;
+    }
+
+    leaf disabled {
+      if-feature "never";
+      type string;
+    }
+  }
+}

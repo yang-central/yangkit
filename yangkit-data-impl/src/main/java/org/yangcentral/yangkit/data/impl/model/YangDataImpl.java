@@ -117,6 +117,13 @@ public abstract class YangDataImpl<S extends SchemaNode> extends YangAbstractDat
         else {
             parentPath = ((YangData)parent).getPath();
         }
+        if(parentPath == null){
+            // Detached subtree: the parent chain does not reach a document (e.g. a fragment parsed by
+            // YangDataDocumentXmlCodec#deserializeSubtree), so no absolute path exists. Returning null
+            // matches the "no parent" case above instead of failing while building the exception that
+            // reported it.
+            return null;
+        }
         if(this.isVirtual()){
             return parentPath;
         }
