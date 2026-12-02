@@ -1,0 +1,26 @@
+module test-xml-lenient {
+  yang-version 1.1;
+  namespace "urn:test:xml-lenient";
+  prefix txl;
+
+  description "Fixture for XML lenient validation behavior tests.";
+
+  revision 2025-01-01 {
+    description "initial";
+  }
+
+  feature f-extra {
+    description "optional content";
+  }
+
+  container root {
+    leaf name {
+      type string;
+    }
+
+    leaf value {
+      if-feature "f-extra";
+      type string;
+    }
+  }
+}

@@ -2,6 +2,7 @@ package org.yangcentral.yangkit.data.codec.xml;
 
 import org.yangcentral.yangkit.common.api.exception.ErrorMessage;
 import org.yangcentral.yangkit.common.api.exception.ErrorTag;
+import org.yangcentral.yangkit.common.api.exception.Severity;
 import org.yangcentral.yangkit.common.api.validate.ValidatorRecordBuilder;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResultBuilder;
@@ -14,6 +15,7 @@ import org.yangcentral.yangkit.data.api.model.YangDataContainer;
 import org.yangcentral.yangkit.data.api.model.YangDataDocument;
 import org.yangcentral.yangkit.data.api.codec.YangDataCodec;
 import org.yangcentral.yangkit.data.impl.util.YangDataUtil;
+import org.yangcentral.yangkit.model.api.LenientValidationOptions;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.utils.xml.Converter;
@@ -98,16 +100,47 @@ public abstract class YangDataXmlCodec<S extends SchemaNode, D extends YangData<
 
     static ValidatorResult buildChildrenData(YangDataContainer parent, Element element,
                                              boolean onlyConfig, AnydataValidationContextResolver resolver) {
+        return buildChildrenData(parent, element, onlyConfig, resolver, true);
+    }
+
+    /**
+     * @param reportUnknown whether unrecognized / inactive elements are reported as validator
+     *                      records. Opaque {@code anydata} payloads that are validated against the
+     *                      enclosing schema only as a fallback must pass {@code false}: their content
+     *                      comes from another module, so an unknown element there is expected.
+     */
+    static ValidatorResult buildChildrenData(YangDataContainer parent, Element element,
+                                             boolean onlyConfig, AnydataValidationContextResolver resolver,
+                                             boolean reportUnknown) {
         ValidatorResultBuilder resultBuilder = new ValidatorResultBuilder();
         SchemaNodeContainer schema = parent instanceof YangDataDocument
                 ? YangDataUtil.getSchemaNodeContainerForDocument((YangDataDocument) parent)
                 : (SchemaNodeContainer) ((YangData<?>) parent).getSchemaNode();
+        LenientValidationOptions validationOptions = getValidationOptions(parent);
 
         for (Element child : element.elements()) {
             SchemaNode childSchema = schema.getTreeNodeChild(
                     new org.yangcentral.yangkit.common.api.QName(child.getNamespaceURI(),
                             child.getNamespacePrefix(), child.getName()));
-            if (childSchema == null || (onlyConfig && !isConfigTrue(childSchema))) {
+            if (childSchema == null) {
+                // Strict (default): an element the schema does not know is an error, but it must not
+                // abort the whole document -- the record makes it observable and isOk() reports it.
+                // Lenient: the same record is downgraded to WARNING, because "device model newer than
+                // controller model" is a normal condition for partial device data.
+                if (reportUnknown) {
+                    recordUnrecognizedElement(child, validationOptions, resultBuilder);
+                }
+                continue;
+            }
+            if (onlyConfig && !isConfigTrue(childSchema)) {
+                continue;
+            }
+            if (!childSchema.isActive()) {
+                // Disabled by if-feature/deviation. Lenient accepts it as-is (partial device data);
+                // strict reports it, mirroring the JSON codec.
+                if (reportUnknown && !validationOptions.isEnabled()) {
+                    recordInactiveElement(child, resultBuilder);
+                }
                 continue;
             }
 
@@ -128,13 +161,55 @@ public abstract class YangDataXmlCodec<S extends SchemaNode, D extends YangData<
                 YangData<?> addedChild = parent.getDataChild(childData.getIdentifier());
                 if (addedChild instanceof YangDataContainer) {
                     resultBuilder.merge(buildChildrenData((YangDataContainer) addedChild, child,
-                            onlyConfig, resolver));
+                            onlyConfig, resolver, reportUnknown));
                 }
             } catch (YangDataException e) {
                 recordAddChildFailure(e, child, resultBuilder);
             }
         }
         return resultBuilder.build();
+    }
+
+    /**
+     * Per-schema validation policy, as configured on the schema context
+     * ({@code YangSchemaContext#setValidationOptions}). Defaults to strict.
+     */
+    private static LenientValidationOptions getValidationOptions(YangDataContainer parent) {
+        YangSchemaContext schemaContext = null;
+        if (parent instanceof YangDataDocument) {
+            schemaContext = ((YangDataDocument) parent).getSchemaContext();
+        } else if (parent instanceof YangData) {
+            SchemaNode schemaNode = ((YangData<?>) parent).getSchemaNode();
+            if (schemaNode != null && schemaNode.getContext() != null) {
+                schemaContext = schemaNode.getContext().getSchemaContext();
+            }
+        }
+        return schemaContext == null ? LenientValidationOptions.STRICT : schemaContext.getValidationOptions();
+    }
+
+    private static void recordUnrecognizedElement(Element child, LenientValidationOptions validationOptions,
+                                                  ValidatorResultBuilder resultBuilder) {
+        boolean lenient = validationOptions != null && validationOptions.isEnabled();
+        ValidatorRecordBuilder<String, Element> recordBuilder = new ValidatorRecordBuilder<>();
+        recordBuilder.setErrorTag(ErrorTag.UNKNOWN_ELEMENT);
+        recordBuilder.setSeverity(lenient ? Severity.WARNING : Severity.ERROR);
+        recordBuilder.setErrorPath(child.getUniquePath());
+        recordBuilder.setBadElement(child);
+        recordBuilder.setErrorMessage(new ErrorMessage(lenient
+                ? "unrecognized element (lenient validation, ignored):" + child.getName()
+                : "unrecognized element:" + child.getName()));
+        resultBuilder.addRecord(recordBuilder.build());
+    }
+
+    private static void recordInactiveElement(Element child, ValidatorResultBuilder resultBuilder) {
+        ValidatorRecordBuilder<String, Element> recordBuilder = new ValidatorRecordBuilder<>();
+        recordBuilder.setErrorTag(ErrorTag.UNKNOWN_ELEMENT);
+        recordBuilder.setSeverity(Severity.ERROR);
+        recordBuilder.setErrorPath(child.getUniquePath());
+        recordBuilder.setBadElement(child);
+        recordBuilder.setErrorMessage(new ErrorMessage(
+                "inactive element (disabled by if-feature/deviation):" + child.getName()));
+        resultBuilder.addRecord(recordBuilder.build());
     }
 
     private static boolean addExistingListKey(YangDataContainer parent, SchemaNode schemaNode,

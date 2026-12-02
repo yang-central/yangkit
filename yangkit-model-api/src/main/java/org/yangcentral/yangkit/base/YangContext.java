@@ -5,9 +5,6 @@ import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.model.api.stmt.Module;
 
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 /**
@@ -21,7 +18,8 @@ public class YangContext {
    private Module curModule;
    private Grouping curGrouping;
    private Namespace curNamespace;
-   private List<YangContext> mergedContexts = new ArrayList<>();
+   // merge replaces the parent; a null parent means no fallback context.
+   private YangContext mergedContext;
    private YangStatement self;
    private volatile Map<String, SchemaNode> schemaNodeIdentifierCache;
    private volatile Map<String, Grouping> groupingIdentifierCache;
@@ -52,9 +50,7 @@ public class YangContext {
 
    public YangContext clone(){
       YangContext clonedContext = new YangContext(this.getSchemaContext(),this.getCurModule());
-      for(YangContext yc: this.mergedContexts){
-         clonedContext.mergedContexts.add(yc);
-      }
+      clonedContext.mergedContext = this.mergedContext;
       return clonedContext;
    }
 
@@ -96,8 +92,7 @@ public class YangContext {
    }
 
    public void merge(YangContext other) {
-      this.mergedContexts.clear();
-      this.mergedContexts.add(other);
+      this.mergedContext = other;
    }
 /**
  * get typedef from yang context, if not found in local context, it will search from merged contexts.
@@ -111,21 +106,9 @@ public class YangContext {
       Map<String, Typedef> cache = this.typedefIdentifierCache;
       if (cache != null && cache.containsKey(name)) {
          return cache.get(name);
-      } else {
-         Iterator contextIterator = this.mergedContexts.iterator();
-
-         Typedef typedef;
-         do {
-            if (!contextIterator.hasNext()) {
-               return null;
-            }
-
-            YangContext mergedContext = (YangContext)contextIterator.next();
-            typedef = mergedContext.getTypedef(name);
-         } while(typedef == null);
-
-         return typedef;
       }
+      YangContext parent = this.mergedContext;
+      return parent == null ? null : parent.getTypedef(name);
    }
    /**
     * get grouping from yang context, if not found in local context, it will search from merged contexts.
@@ -139,21 +122,9 @@ public class YangContext {
       Map<String, Grouping> cache = this.groupingIdentifierCache;
       if (cache != null && cache.containsKey(name)) {
          return cache.get(name);
-      } else {
-         Iterator contextIterator = this.mergedContexts.iterator();
-
-         Grouping grouping;
-         do {
-            if (!contextIterator.hasNext()) {
-               return null;
-            }
-
-            YangContext mergedContext = (YangContext)contextIterator.next();
-            grouping = mergedContext.getGrouping(name);
-         } while(grouping == null);
-
-         return grouping;
       }
+      YangContext parent = this.mergedContext;
+      return parent == null ? null : parent.getGrouping(name);
    }
 
    public Map<String, SchemaNode> getSchemaNodeIdentifierCache() {

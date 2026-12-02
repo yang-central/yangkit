@@ -1,0 +1,47 @@
+module insa-annotation {
+    yang-version 1.1;
+    namespace "urn:ietf:params:xml:ns:yang:insa-annotation";
+    prefix ian;
+
+    organization "yangkit";
+    description
+        "Module used to cover RFC 7952 JSON metadata annotation round-trip.";
+
+    revision 2026-09-20 {
+        description "Initial version.";
+    }
+
+    container network {
+        description "Represents a network configuration.";
+
+        leaf name {
+            type string;
+            description "Network name.";
+        }
+
+        leaf id {
+            type uint8;
+            description "Network id.";
+        }
+
+        leaf-list tags {
+            type string;
+            description "Network tags.";
+        }
+
+        list nodes {
+            key "id";
+            description "List of nodes in the network.";
+
+            leaf id {
+                type string;
+                description "Unique identifier for the node.";
+            }
+
+            leaf enabled {
+                type boolean;
+                description "Indicates if the node is enabled.";
+            }
+        }
+    }
+}

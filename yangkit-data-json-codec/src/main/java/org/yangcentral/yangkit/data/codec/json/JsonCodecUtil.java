@@ -9,6 +9,7 @@ import org.yangcentral.yangkit.common.api.FName;
 import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.exception.ErrorMessage;
 import org.yangcentral.yangkit.common.api.exception.ErrorTag;
+import org.yangcentral.yangkit.common.api.exception.Severity;
 import org.yangcentral.yangkit.common.api.validate.ValidatorRecord;
 import org.yangcentral.yangkit.common.api.validate.ValidatorRecordBuilder;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
@@ -31,6 +32,51 @@ import java.net.URI;
 import java.util.*;
 
 public class JsonCodecUtil {
+
+    /**
+     * ietf-restconf 模块的命名空间与模块名。{@code data} / {@code operations} 这两个包装节点
+     * 并没有对应的 schema 模块，因此编解码器直接引用这两个字面量，而不是去 schema context 里查。
+     */
+    public static final String IETF_RESTCONF_NAMESPACE = "urn:ietf:params:xml:ns:yang:ietf-restconf";
+    public static final String IETF_RESTCONF_MODULE_NAME = "ietf-restconf";
+
+    /**
+     * 承载"节点自身注解"的对象成员名（RFC 7952 §5.2.2），即 container / list 条目 /
+     * anydata 对象内部的 {@code "@"}，以及文档级注解。
+     *
+     * <p>与本类中所有 {@code "@"} 字面量共用同一个来源；序列化侧写出的成员名与
+     * 反序列化侧 {@link #processAttribute} 的判据必须一致，否则会"写得出、读不回"。</p>
+     */
+    public static final String ANNOTATION_MEMBER = "@";
+
+    /**
+     * leaf / anyxml 的注解作为兄弟成员输出时的成员名前缀（RFC 7952 §5.2.3），
+     * 即 {@code "@" + 数据节点名}。
+     */
+    public static final String ANNOTATION_SIBLING_PREFIX = "@";
+
+    /**
+     * 共享的 ObjectMapper。ObjectMapper 在配置完成后是线程安全的，且内部带有
+     * 序列化/反序列化器缓存，构造开销不小（实测约 1 微秒，是复用空节点的 150 倍以上）；
+     * 这里建一次复用，避免每个节点各建一个。
+     */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * 建一个空 JSON 对象。供必须在每个节点上执行的序列化路径复用共享 mapper，
+     * 避免为了拿一个空对象而新建 {@link ObjectMapper}。
+     */
+    public static ObjectNode newObjectNode() {
+        return MAPPER.createObjectNode();
+    }
+
+    /**
+     * 建一个空 JSON 数组。理由同 {@link #newObjectNode()}。
+     */
+    public static ArrayNode newArrayNode() {
+        return MAPPER.createArrayNode();
+    }
+
     public static String generateJsonPathArgumentFromJson(JsonNode jsonNode, String valueSearched) {
         if (jsonNode.isValueNode() && !jsonNode.asText().equals(valueSearched)) {
             return null;
@@ -222,8 +268,8 @@ public class JsonCodecUtil {
         if(moduleName == null) {
             return null;
         }
-        if(moduleName.equals("ietf-restconf")){
-            return new QName("urn:ietf:params:xml:ns:yang:ietf-restconf","ietf-restconf",fName.getLocalName());
+        if(moduleName.equals(IETF_RESTCONF_MODULE_NAME)){
+            return new QName(IETF_RESTCONF_NAMESPACE,IETF_RESTCONF_MODULE_NAME,fName.getLocalName());
         }
         Optional<Module> moduleOp = schemaContext.getLatestModule(moduleName);
         if(!moduleOp.isPresent()){
@@ -239,12 +285,37 @@ public class JsonCodecUtil {
         return new QName(ns,fName.getLocalName());
     }
 
+    /**
+     * 注解成员名的降级解析：模块名解析不出来时，只保留 local name。
+     *
+     * <p>RFC 7952 §5.2.1 要求注解名是"模块名:注解名"，但模块不在 schema context 里是常态
+     * （设备模型比控制器新）。此时既不能丢掉整条注解，也不能返回 {@code null} 让调用方
+     * 造出 {@code QName == null} 的 {@code Attribute}——那种属性查不到、写不出，还会让
+     * 同一节点上的合法注解在 {@code getAttribute} 里 NPE。</p>
+     *
+     * <p>返回的 QName 带一个<b>非 null</b> 的 namespace（空 URI），不能省：{@code QName.equals}
+     * 里是 {@code this.getNamespace().equals(...)}，namespace 为 null 会在任何一次属性查表时
+     * NPE。空 URI 也正是 XML 侧无命名空间属性的既有形态，写 XML 时是合法的 {@code attr="v"}。</p>
+     *
+     * @return 只带 local name 的 QName；连 local name 都取不出来时返回 null
+     */
+    public static QName getLocalNameOnlyQName(String jsonField) {
+        if (null == jsonField) {
+            return null;
+        }
+        String localName = new FName(jsonField).getLocalName();
+        if (null == localName || localName.isEmpty()) {
+            return null;
+        }
+        return new QName("", localName);
+    }
+
     public static String getJsonFieldFromQName(QName qName,YangSchemaContext schemaContext) {
         if(qName == null){
             return null;
         }
-        if(qName.getNamespace().toString().equals("urn:ietf:params:xml:ns:yang:ietf-restconf")){
-            return "ietf-restconf:"+ qName.getLocalName();
+        if(qName.getNamespace().toString().equals(IETF_RESTCONF_NAMESPACE)){
+            return IETF_RESTCONF_MODULE_NAME+":"+ qName.getLocalName();
         }
         List<Module> modules = schemaContext.getModule(qName.getNamespace());
         if(modules.isEmpty()) {
@@ -257,8 +328,8 @@ public class JsonCodecUtil {
         if(qName == null){
             return null;
         }
-        if(qName.getNamespace().toString().equals("urn:ietf:params:xml:ns:yang:ietf-restconf")){
-            return "ietf-restconf:"+ qName.getLocalName();
+        if(qName.getNamespace().toString().equals(IETF_RESTCONF_NAMESPACE)){
+            return IETF_RESTCONF_MODULE_NAME+":"+ qName.getLocalName();
         }
         QName parentQName = null;
         YangSchemaContext schemaContext = null;
@@ -281,12 +352,163 @@ public class JsonCodecUtil {
         String moduleName = modules.get(0).getMainModule().getArgStr();
         return moduleName + ":" + qName.getLocalName();
     }
+    /**
+     * 取得容器所属的 schema context，用于把注解的 namespace 反查成模块名。
+     */
+    public static YangSchemaContext getSchemaContextOf(YangDataContainer yangDataContainer) {
+        if (null == yangDataContainer) {
+            return null;
+        }
+        if (yangDataContainer instanceof YangDataDocument) {
+            return ((YangDataDocument) yangDataContainer).getSchemaContext();
+        }
+        if (yangDataContainer instanceof YangData) {
+            SchemaNode schemaNode = ((YangData<?>) yangDataContainer).getSchemaNode();
+            if (null != schemaNode && null != schemaNode.getContext()) {
+                return schemaNode.getContext().getSchemaContext();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 注解成员名（RFC 7952 §5.2.1），形如 {@code "模块名:注解名"}。
+     *
+     * <p>与数据节点成员名不同：注解名中的模块名（显式命名空间标识符）<b>必须始终存在</b>，
+     * 不能套用"与父节点同命名空间则省略前缀"的规则。</p>
+     *
+     * <p>这个约束不是可选风格，而是由反序列化侧倒逼的：{@link #processAttribute} 走的是
+     * {@link #getQNameFromJsonField(String, YangSchemaContext)}（无前缀直接返回 null），
+     * 且内部用 {@code getLatestModule} 按<b>模块名</b>检索。写出的名字若不带模块名，
+     * 自己生成的数据自己就读不回来。</p>
+     */
+    public static String getAnnotationFieldName(QName qName, YangSchemaContext schemaContext) {
+        if (null == qName || null == qName.getLocalName()) {
+            return null;
+        }
+        if (null != qName.getNamespace()
+                && IETF_RESTCONF_NAMESPACE.equals(qName.getNamespace().toString())) {
+            return IETF_RESTCONF_MODULE_NAME + ":" + qName.getLocalName();
+        }
+        if (null != schemaContext && null != qName.getNamespace()) {
+            List<Module> modules = schemaContext.getModule(qName.getNamespace());
+            if (null != modules && !modules.isEmpty()) {
+                Module module = modules.get(0);
+                String moduleName = null;
+                if (null != module.getMainModule()) {
+                    moduleName = module.getMainModule().getArgStr();
+                }
+                if (null == moduleName) {
+                    moduleName = module.getArgStr();
+                }
+                if (null != moduleName) {
+                    return moduleName + ":" + qName.getLocalName();
+                }
+            }
+        }
+        // 兜底用前缀拼名时必须同时挡 null 和空串：QName 的 prefix 可以是 ""（XML 侧
+        // Converter.convert(dom4j.Attribute) 对无命名空间属性会给出 namespaceURI="" /
+        // prefix=""），只判 null 会拼出 ":attr" 这种带前导冒号的非法成员名。
+        String prefix = qName.getPrefix();
+        if (null != prefix && !prefix.isEmpty()) {
+            return prefix + ":" + qName.getLocalName();
+        }
+        return qName.getLocalName();
+    }
+
+    /**
+     * 把一个节点的注解序列化为 RFC 7952 §5.2.1 的注解对象；没有任何可用注解时返回 {@code null}
+     * （调用方据此决定"不输出该成员"，而不是输出一个空对象）。
+     */
+    public static ObjectNode serializeAttributes(List<Attribute> attributes, YangSchemaContext schemaContext) {
+        if (null == attributes || attributes.isEmpty()) {
+            return null;
+        }
+        ObjectNode annotationObject = null;
+        for (Attribute attribute : attributes) {
+            if (null == attribute) {
+                continue;
+            }
+            String fieldName = getAnnotationFieldName(attribute.getName(), schemaContext);
+            if (null == fieldName) {
+                continue;
+            }
+            if (null == annotationObject) {
+                annotationObject = MAPPER.createObjectNode();
+            }
+            annotationObject.put(fieldName, attribute.getValue());
+        }
+        return annotationObject;
+    }
+
+    /**
+     * leaf-list 的注解数组（RFC 7952 §5.2.4）：与 leaf-list 的值数组<b>按下标一一对应</b>，
+     * 第 i 个元素是第 i 个条目的注解对象，无注解的条目填 {@code null}。
+     *
+     * <p>规范允许省略尾部连续的 {@code null}，这里选择省略（保持输出紧凑）；
+     * 反序列化侧 {@link #processAttribute} 只校验"注解条数不得多于条目数"，
+     * 因此省略尾部 null 是安全的。</p>
+     *
+     * @param perEntryAttributes 按条目顺序排列的注解列表
+     * @return 注解数组；所有条目都无注解时返回 {@code null}
+     */
+    public static ArrayNode serializeLeafListAnnotations(List<List<Attribute>> perEntryAttributes,
+                                                         YangSchemaContext schemaContext) {
+        if (null == perEntryAttributes || perEntryAttributes.isEmpty()) {
+            return null;
+        }
+        int lastAnnotated = -1;
+        List<ObjectNode> blocks = new ArrayList<>(perEntryAttributes.size());
+        for (int i = 0; i < perEntryAttributes.size(); i++) {
+            ObjectNode block = serializeAttributes(perEntryAttributes.get(i), schemaContext);
+            blocks.add(block);
+            if (null != block) {
+                lastAnnotated = i;
+            }
+        }
+        if (lastAnnotated < 0) {
+            return null;
+        }
+        ArrayNode annotationArray = MAPPER.createArrayNode();
+        for (int i = 0; i <= lastAnnotated; i++) {
+            ObjectNode block = blocks.get(i);
+            if (null == block) {
+                annotationArray.addNull();
+            } else {
+                annotationArray.add(block);
+            }
+        }
+        return annotationArray;
+    }
+
+    /**
+     * 判断该节点的注解应作为<b>兄弟成员</b> {@code "@<名称>"} 输出（RFC 7952 §5.2.3），
+     * 还是写在对象<b>内部</b>的 {@code "@"} 成员上（RFC 7952 §5.2.2）。
+     *
+     * <p>判据必须是 <b>schema 节点类型</b>，而不是"序列化产物是不是 JSON 对象"。
+     * 后者是拿实现的副产品去反推规范语义：anyxml 的注解按 §5.2.3 就该是兄弟成员，
+     * 但 {@code AnyxmlDataJsonCodec.buildElement} 目前返回 {@code null}（JSON 侧 anyxml
+     * 序列化尚未实现），一旦它将来返回 {@code ObjectNode}，用产物形态判断就会把
+     * anyxml 的注解悄悄丢掉。</p>
+     *
+     * <p>规范上只有两类节点走兄弟成员：leaf 与 anyxml。其余可承载子节点的类型
+     * （container / list 条目 / anydata）一律走内部 {@code "@"}。</p>
+     *
+     * @return true 表示该节点的注解应输出为兄弟成员 {@code "@<名称>"}
+     */
+    public static boolean requiresAnnotationAsSibling(SchemaNode schemaNode) {
+        return (schemaNode instanceof Leaf) || (schemaNode instanceof Anyxml);
+    }
+
     public static  void serializeChildren(ObjectNode element, YangDataContainer yangDataContainer) {
-        ObjectMapper mapper = new ObjectMapper();
         List<YangData<?>> children = yangDataContainer.getDataChildren();
         if (null == children) {
             return;
         }
+        YangSchemaContext schemaContext = getSchemaContextOf(yangDataContainer);
+        // leaf-list 的注解是与其值数组平行的数组，必须等所有条目都出现后才能定下标，
+        // 故先按字段名累积，待遍历结束后统一输出（见 RFC 7952 §5.2.4）。
+        Map<String, List<List<Attribute>>> leafListAnnotations = new LinkedHashMap<>();
         for (YangData child : children) {
             if (null == child || child.isDummyNode()) {
                 continue;
@@ -299,17 +521,54 @@ public class JsonCodecUtil {
                     || (child.getSchemaNode() instanceof LeafList)) {
                 ArrayNode arrayNode = (ArrayNode) element.get(fieldName);
                 if(arrayNode == null) {
-                    arrayNode = mapper.createArrayNode();
+                    arrayNode = newArrayNode();
                     element.put(fieldName,arrayNode);
                 }
                 arrayNode.add(childElement);
+                if (child.getSchemaNode() instanceof LeafList) {
+                    List<List<Attribute>> annotations =
+                            leafListAnnotations.get(fieldName);
+                    if (null == annotations) {
+                        annotations = new ArrayList<>();
+                        leafListAnnotations.put(fieldName, annotations);
+                    }
+                    annotations.add(child.getAttributes());
+                }
             } else {
                 element.put(fieldName, childElement);
+                // 值型节点（leaf / anyxml）装不下内部的 "@" 成员，其注解作为兄弟成员
+                // "@<fieldName>" 输出（RFC 7952 §5.2.3）；对象型节点（container / list 条目 /
+                // anydata）由节点自身的 serialize() 写在其对象内部。判据见
+                // requiresAnnotationAsSibling，用的是 schema 类型而非序列化产物形态。
+                //
+                // 注意要输出兄弟成员的节点恰好就是 leaf / anyxml —— 即 requiresAnnotationAsSibling
+                // 判为 true 的那些，所以本层的兄弟成员不可能是 "@"，只会是 "@<数据节点名>"。
+                if (requiresAnnotationAsSibling(child.getSchemaNode())) {
+                    ObjectNode annotations = serializeAttributes(child.getAttributes(), schemaContext);
+                    if (null != annotations) {
+                        element.put(ANNOTATION_SIBLING_PREFIX + fieldName, annotations);
+                    }
+                }
+            }
+        }
+        for (Map.Entry<String, List<List<Attribute>>> entry : leafListAnnotations.entrySet()) {
+            ArrayNode annotations = serializeLeafListAnnotations(entry.getValue(), schemaContext);
+            if (null != annotations) {
+                element.put(ANNOTATION_SIBLING_PREFIX + entry.getKey(), annotations);
             }
         }
     }
 
     public static void processAttribute(String key, JsonNode attributeValue, YangDataContainer yangDataContainer) throws YangDataJsonCodecException {
+        processAttribute(key, attributeValue, yangDataContainer, null);
+    }
+
+    /**
+     * 处理一个注解成员。带 {@code validatorResultBuilder} 时，注解名里模块名解析不出来
+     * 的降级事件会记成 WARNING（见 {@link #recordUnresolvedAnnotationNames}）。
+     */
+    public static void processAttribute(String key, JsonNode attributeValue, YangDataContainer yangDataContainer,
+                                        ValidatorResultBuilder validatorResultBuilder) throws YangDataJsonCodecException {
         List<Attribute> attributeList = new ArrayList<>();
         YangSchemaContext schemaContext = null;
         if(yangDataContainer instanceof YangDataDocument){
@@ -319,7 +578,8 @@ public class JsonCodecUtil {
             schemaContext = yangData.getSchemaNode().getContext().getSchemaContext();
         }
         AttributeBlock attributeBlock = new AttributeBlock(attributeValue,schemaContext);
-        if (key.equals("@")) {
+        recordUnresolvedAnnotationNames(attributeBlock, attributeValue, validatorResultBuilder);
+        if (ANNOTATION_MEMBER.equals(key)) {
             //container/anydata/list
             attributeList = attributeBlock.getAttributes();
             if (attributeList.size() > 0) {
@@ -350,6 +610,34 @@ public class JsonCodecUtil {
                 children.get(0).setAttributes(attributeBlock.getAttributes());
             }
 
+        }
+    }
+
+    /**
+     * 把"注解名里的模块名解析不出来、已退化成 local name"记成 WARNING。
+     *
+     * <p>用 WARNING 而不是 ERROR：模块未知是"设备模型比控制器新"的常态，不该阻断整篇文档
+     * （与 XML 侧未知元素的降级保持一致）。但也不能一声不吭——退化会丢掉模块名，
+     * 静默降级比报错更难排查。</p>
+     */
+    private static void recordUnresolvedAnnotationNames(AttributeBlock attributeBlock, JsonNode attributeValue,
+                                                        ValidatorResultBuilder validatorResultBuilder) {
+        if (null == validatorResultBuilder || null == attributeBlock) {
+            return;
+        }
+        List<String> unresolvedNames = attributeBlock.getUnresolvedAnnotationNames();
+        if (null == unresolvedNames) {
+            return;
+        }
+        for (String unresolvedName : unresolvedNames) {
+            ValidatorRecordBuilder<String, JsonNode> recordBuilder = new ValidatorRecordBuilder<>();
+            recordBuilder.setErrorTag(ErrorTag.UNKNOWN_ELEMENT);
+            recordBuilder.setSeverity(Severity.WARNING);
+            recordBuilder.setErrorPath(getJsonPath(attributeValue));
+            recordBuilder.setBadElement(attributeValue);
+            recordBuilder.setErrorMessage(new ErrorMessage("unresolvable annotation module in \""
+                    + unresolvedName + "\", only the local name is kept."));
+            validatorResultBuilder.addRecord(recordBuilder.build());
         }
     }
 
@@ -618,7 +906,7 @@ public class JsonCodecUtil {
         }
         for(Map.Entry<String,JsonNode> attribute:attributes){
             try {
-                processAttribute(attribute.getKey(), attribute.getValue(), yangDataContainer);
+                processAttribute(attribute.getKey(), attribute.getValue(), yangDataContainer, validatorResultBuilder);
             } catch (YangDataJsonCodecException e) {
                 ValidatorRecordBuilder<String, JsonNode> recordBuilder = new ValidatorRecordBuilder<>();
                 recordBuilder.setErrorTag(e.getErrorTag());

@@ -1,7 +1,6 @@
 package org.yangcentral.yangkit.data.codec.json;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.yangcentral.yangkit.common.api.Attribute;
@@ -83,7 +82,8 @@ public class YangDataDocumentJsonCodec implements YangDataDocumentCodec<JsonNode
         }
         QName qName = JsonCodecUtil.getQNameFromJsonField(field,yangSchemaContext);
         if(qName == null){
-            qName = new QName("urn:ietf:params:xml:ns:yang:ietf-restconf","ietf-restconf","data");
+            qName = new QName(JsonCodecUtil.IETF_RESTCONF_NAMESPACE,
+                    JsonCodecUtil.IETF_RESTCONF_MODULE_NAME,"data");
         }
         YangDataDocument yangDataDocument = new YangDataDocumentImpl(qName, yangSchemaContext, element.toString());
 
@@ -103,16 +103,22 @@ public class YangDataDocumentJsonCodec implements YangDataDocumentCodec<JsonNode
         if (null == yangDataDocument) {
             return null;
         }
-        List<Attribute> list = yangDataDocument.getAttributes();
 
-        ObjectMapper mapper = new ObjectMapper();
-        ObjectNode root = mapper.createObjectNode();
-        ObjectNode dataNode = mapper.createObjectNode();
+        ObjectNode root = JsonCodecUtil.newObjectNode();
+        ObjectNode dataNode = JsonCodecUtil.newObjectNode();
         QName qName = yangDataDocument.getQName();
         if(qName == null){
-            qName = new QName("urn:ietf:params:xml:ns:yang:ietf-restconf","ietf-restconf","data");
+            qName = new QName(JsonCodecUtil.IETF_RESTCONF_NAMESPACE,
+                    JsonCodecUtil.IETF_RESTCONF_MODULE_NAME,"data");
         }
         root.put(JsonCodecUtil.getJsonFieldFromQName(qName,yangDataDocument),dataNode);
+        // 文档自身的注解同样要以 "@" 写在它所代表的对象内部（RFC 7952 §5.2.2），
+        // 与 XML 侧 YangDataDocumentXmlCodec.buildAttributes 对称。
+        ObjectNode annotations =
+                JsonCodecUtil.serializeAttributes(yangDataDocument.getAttributes(), yangSchemaContext);
+        if (null != annotations) {
+            dataNode.set(JsonCodecUtil.ANNOTATION_MEMBER, annotations);
+        }
         JsonCodecUtil.serializeChildren(dataNode,yangDataDocument);
         return root;
     }

@@ -11,6 +11,7 @@ import org.yangcentral.yangkit.data.api.model.YangDataDocument;
 import org.yangcentral.yangkit.data.impl.model.YangDataDocumentImpl;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.SchemaNode;
+import org.yangcentral.yangkit.model.api.stmt.SchemaNodeContainer;
 import org.yangcentral.yangkit.utils.xml.Converter;
 import org.dom4j.Attribute;
 import org.dom4j.Document;
@@ -22,6 +23,11 @@ public class YangDataDocumentXmlCodec implements YangDataDocumentCodec<Element> 
     private YangSchemaContext schemaContext;
     private boolean onlyConfig; // Filter non-config data
     private AnydataValidationContextResolver anydataValidationContextResolver;
+    /**
+     * Whether unrecognized / inactive elements are reported as validator records. Turned off only for
+     * opaque {@code anydata} payloads that are validated against the enclosing schema as a fallback.
+     */
+    private boolean reportUnknownElements = true;
 
     public YangDataDocumentXmlCodec(YangSchemaContext schemaContext) {
         this.schemaContext = schemaContext;
@@ -40,7 +46,16 @@ public class YangDataDocumentXmlCodec implements YangDataDocumentCodec<Element> 
 
     protected ValidatorResult buildChildrenData(YangDataContainer yangDataContainer, Element element){
         return YangDataXmlCodec.buildChildrenData(
-                yangDataContainer, element, onlyConfig, anydataValidationContextResolver);
+                yangDataContainer, element, onlyConfig, anydataValidationContextResolver, reportUnknownElements);
+    }
+
+    /**
+     * Package-private, used by the {@code anydata} codec: an anydata payload that only falls back to
+     * the enclosing schema must not report every one of its elements as unrecognized.
+     */
+    YangDataDocumentXmlCodec reportUnknownElements(boolean reportUnknownElements) {
+        this.reportUnknownElements = reportUnknownElements;
+        return this;
     }
     
     @Override
@@ -69,6 +84,70 @@ public class YangDataDocumentXmlCodec implements YangDataDocumentCodec<Element> 
     public YangDataDocument deserialize(Element root, ValidatorResultBuilder validatorResultBuilder,
                                         AnydataValidationOptions options) {
         return deserialize(root, validatorResultBuilder, (AnydataValidationContextResolver) options);
+    }
+
+    /**
+     * Deserializes an XML fragment into a YangData subtree anchored at an arbitrary (non top-level)
+     * schema node.
+     *
+     * <p><b>Why this exists.</b> {@link #deserialize(Element, ValidatorResultBuilder)} is
+     * document-level: the root element's QName becomes the document's QName (hence the requirement
+     * that the payload be wrapped in a top-level element), and neither public codec interface has a
+     * "mount point" parameter. So "parse this fragment with <i>this</i> node as the anchor" cannot be
+     * expressed through the public API, and callers end up re-implementing
+     * {@code buildChildrenData} by hand -- a second copy of the same semantics that silently rots
+     * (and typically differs: it merges instead of adding, runs bottom-up so the {@code document}
+     * link is null while the subtree is being built, and swallows failures without a
+     * {@code ValidatorRecord}).</p>
+     *
+     * <p><b>Order is part of the contract.</b> A node is parsed, then <b>immediately mounted</b>
+     * (establishing the parent/document links), and only then are its children parsed. Building the
+     * subtree bottom-up, or keeping the anchor detached until the end, breaks three things:
+     * {@code buildChildrenData} takes its schema anchor from the container it is given and re-reads
+     * the child with {@code getDataChild}, so an unmounted node never recurses and the whole subtree
+     * silently disappears; children mounted before their parent have a null {@code document} link;
+     * and {@link YangData#getPath()} returns null or throws when the parent chain is broken -- while
+     * it is the only source of an {@code AbsolutePath}.</p>
+     *
+     * <p>Every child is added with {@code addDataChild}, so a duplicate container or a duplicate list
+     * key is recorded as {@code DATA_EXISTS} instead of being silently merged (last write wins).</p>
+     *
+     * @param anchorSchemaNode schema node the fragment is anchored at; may be any node, not only a
+     *                         top-level one
+     * @param element          XML fragment whose content matches {@code anchorSchemaNode}; its own
+     *                         element name/namespace are not validated here
+     * @param validatorResultBuilder destination for validation records; may be null
+     * @return the anchored YangData node with its subtree, or {@code null} when the anchor cannot be
+     *         resolved or the fragment does not represent the anchor node
+     */
+    public YangData<?> deserializeSubtree(SchemaNode anchorSchemaNode, Element element,
+                                          ValidatorResultBuilder validatorResultBuilder) {
+        if (null == anchorSchemaNode || null == element) {
+            return null;
+        }
+        ValidatorResultBuilder resultBuilder =
+                validatorResultBuilder == null ? new ValidatorResultBuilder() : validatorResultBuilder;
+
+        YangDataXmlCodec<?, ?> xmlCodec = YangDataXmlCodec.getInstance(
+                anchorSchemaNode, anydataValidationContextResolver, element.getUniquePath());
+        if (null == xmlCodec) {
+            return null;
+        }
+        // 1) Build the anchor node itself (without children).
+        YangData<?> anchorData = xmlCodec.deserialize(element, resultBuilder);
+        if (null == anchorData) {
+            return null;
+        }
+        if (!(anchorData instanceof YangDataContainer) || !(anchorSchemaNode instanceof SchemaNodeContainer)) {
+            return anchorData;
+        }
+        // 2) Recurse with the anchor node as the schema anchor: the anchor is mounted first, so the
+        //    child lookups (and the document link of every descendant) resolve.
+        ValidatorResult childrenResult = YangDataXmlCodec.buildChildrenData(
+                (YangDataContainer) anchorData, element,
+                onlyConfig, anydataValidationContextResolver, reportUnknownElements);
+        resultBuilder.merge(childrenResult);
+        return anchorData;
     }
 
     public YangDataDocument deserialize(Document element, ValidatorResultBuilder resultBuilder) {

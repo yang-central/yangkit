@@ -33,6 +33,10 @@ public class AnyDataDataXmlCodec extends YangDataXmlCodec<Anydata, AnyDataData> 
             return (AnyDataData) YangDataBuilderFactory.getBuilder().getYangData(getSchemaNode(), null);
         }
         YangDataDocumentXmlCodec documentXmlCodec = new YangDataDocumentXmlCodec(payloadSchemaContext);
+        // When the registered payload schema is missing, the enclosing schema is only a fallback:
+        // the payload comes from another module, so its elements must not be reported as unknown.
+        // With a real payload schema the strict/lenient policy applies normally.
+        documentXmlCodec.reportUnknownElements(payloadSchemaContext != getSchemaContext());
         YangDataDocument dataDocument = documentXmlCodec.deserialize(element, validatorResultBuilder,
                 getAnydataValidationContextResolver());
 

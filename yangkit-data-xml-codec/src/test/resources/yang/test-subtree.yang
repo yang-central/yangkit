@@ -1,0 +1,30 @@
+module test-subtree {
+  namespace "urn:test:subtree";
+  prefix tsb;
+
+  container root {
+    container card {
+      leaf id {
+        type string;
+      }
+
+      container nested {
+        leaf value {
+          type string;
+        }
+      }
+
+      list entry {
+        key "name";
+
+        leaf name {
+          type string;
+        }
+
+        leaf count {
+          type uint32;
+        }
+      }
+    }
+  }
+}

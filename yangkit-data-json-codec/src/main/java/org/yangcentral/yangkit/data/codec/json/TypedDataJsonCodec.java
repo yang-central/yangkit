@@ -4,6 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.LongNode;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import org.yangcentral.yangkit.common.api.exception.ErrorTag;
 import org.yangcentral.yangkit.data.api.model.TypedData;
@@ -79,10 +83,52 @@ abstract class TypedDataJsonCodec<S extends TypedDataNode, D extends TypedData<?
         TypedDataNode typedDataNode = (TypedDataNode) typedData.getSchemaNode();
         try {
             StringValueCodec codec = JsonStringValueCodecFactory.getInstance().getStringValueCodec(typedDataNode);
-            return TextNode.valueOf(typedData.getStringValue(codec));
+            return toJsonValue(typedDataNode, typedData.getStringValue(codec));
         } catch (YangCodecException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Emits the JSON representation required by RFC 7951 搂6.1, which is what
+     * {@link #getYangText(JsonNode)} enforces on the way in. Emitting every value as a JSON string
+     * (the previous behaviour) made serialize &rarr; parse round-trips fail for numbers and
+     * booleans, and produced documents that are not valid JSON encoding of YANG data.
+     */
+    private static JsonNode toJsonValue(TypedDataNode typedDataNode, String text) {
+        Restriction restriction = typedDataNode.getType().getRestriction();
+        if (restriction instanceof Empty) {
+            // RFC 7951 搂6.9: the 'empty' type is encoded as [null].
+            ArrayNode emptyNode = JsonNodeFactory.instance.arrayNode();
+            emptyNode.addNull();
+            return emptyNode;
+        }
+        if (text == null) {
+            return NullNode.getInstance();
+        }
+        if (restriction instanceof YangBoolean) {
+            return BooleanNode.valueOf(Boolean.parseBoolean(text));
+        }
+        if (isJsonNumberInteger(restriction)) {
+            try {
+                return LongNode.valueOf(Long.parseLong(text.trim()));
+            } catch (NumberFormatException e) {
+                // Not a number: hand it back as text so the deserializer reports the type error with
+                // a real value instead of the codec throwing from the serializer.
+                return TextNode.valueOf(text);
+            }
+        }
+        // int64 / uint64 / decimal64 are JSON strings; so are string, binary, enumeration, bits,
+        // identityref, leafref and anything else that is textual in JSON encoding.
+        return TextNode.valueOf(text);
+    }
+
+    /** int8/int16/int32/uint8/uint16/uint32: JSON numbers; int64/uint64 stay strings. */
+    private static boolean isJsonNumberInteger(Restriction restriction) {
+        if (restriction instanceof Int64 || restriction instanceof UInt64) {
+            return false;
+        }
+        return restriction instanceof YangInteger;
     }
 
 }

@@ -34,6 +34,9 @@ public abstract class YangStatementImpl implements YangStatement {
    private int lastSeq =0;
    private int seq = 0;
    private ValidatorResult[] phaseResults;
+   /** Bit {@code 1 << phase.ordinal()} is set once that phase has produced a result. */
+   private int completedPhases;
+   private static final ValidatorResult EMPTY_PHASE_RESULT = new ValidatorResultBuilder().build();
    private boolean isError = false;
    private YangStatement clonedBy;
    private boolean cleared = true;
@@ -56,7 +59,11 @@ public abstract class YangStatementImpl implements YangStatement {
          return true;
       }
       for(YangElement subElement:subElements){
-         if(subElement instanceof YangElement){
+         // subElements also holds YangComment / YangUnknownBlock, which are YangElement but not
+         // YangStatement. The previous guard tested "instanceof YangElement", which is always true
+         // for that list, so the loop never recursed and a descendant's change never reached its
+         // ancestors.
+         if(!(subElement instanceof YangStatement)){
             continue;
          }
          YangStatement yangStatement = (YangStatement) subElement;
@@ -718,6 +725,7 @@ public abstract class YangStatementImpl implements YangStatement {
       this.clonedBy = null;
       this.initResult = null;
       this.phaseResults = null;
+      this.completedPhases = 0;
       lastSeq = 0;
       seq = 0;
       cleared = true;
@@ -728,17 +736,34 @@ public abstract class YangStatementImpl implements YangStatement {
    }
 
    private ValidatorResult getPhaseResult(BuildPhase buildPhase) {
-      if (this.phaseResults == null) {
+      int bit = 1 << buildPhase.ordinal();
+      if ((this.completedPhases & bit) == 0) {
          return null;
       }
-      return this.phaseResults[buildPhase.ordinal()];
+      if (this.phaseResults != null && this.phaseResults[buildPhase.ordinal()] != null) {
+         return this.phaseResults[buildPhase.ordinal()];
+      }
+      return EMPTY_PHASE_RESULT;
    }
 
    private void setPhaseResult(BuildPhase buildPhase, ValidatorResult result) {
-      if (this.phaseResults == null) {
-         this.phaseResults = new ValidatorResult[BuildPhase.values().length];
+      int bit = 1 << buildPhase.ordinal();
+      if (result == null) {
+         this.completedPhases &= ~bit;
+         if (this.phaseResults != null) {
+            this.phaseResults[buildPhase.ordinal()] = null;
+         }
+         return;
       }
-      this.phaseResults[buildPhase.ordinal()] = result;
+      if (result != EMPTY_PHASE_RESULT) {
+         if (this.phaseResults == null) {
+            this.phaseResults = new ValidatorResult[BuildPhase.values().length];
+         }
+         this.phaseResults[buildPhase.ordinal()] = result;
+      } else if (this.phaseResults != null) {
+         this.phaseResults[buildPhase.ordinal()] = null;
+      }
+      this.completedPhases |= bit;
    }
 
    public void setContext(YangContext context) {
