@@ -34,7 +34,8 @@ public class YangXPathImpl implements YangXPath {
    private final String yangVersion = "1";
    private final String exprText;
    private final XPathExpr xpath;
-   private YangContextSupport support;
+   // Static bindings only. The compiled expression can outlive every document it evaluates.
+   private volatile YangContextSupport support;
    private final Navigator navigator;
    private YangXPathContext xPathContext;
 
@@ -70,9 +71,11 @@ public class YangXPathImpl implements YangXPath {
    }
 
    public Object evaluate(Object o, YangContextSupport.EvaluateType evaluateType) throws JaxenException {
-      this.getContextSupport().setEvaluateType(evaluateType);
-      this.getContextSupport().setContextData(o);
-      List answer = this.selectNodes(o);
+      YangContext context = this.getContext(o);
+      if (!(o instanceof YangContext)) {
+         context.getContextSupport().setEvaluateType(evaluateType);
+      }
+      List answer = this.selectNodesForContext(context);
       if (answer != null && answer.size() == 1) {
          Object first = answer.get(0);
          if (first instanceof String || first instanceof Number || first instanceof Boolean) {
@@ -162,9 +165,14 @@ public class YangXPathImpl implements YangXPath {
 
    protected YangContext getContext(Object node) {
       if (node instanceof YangContext) {
+         // An explicit Jaxen context already supplies the caller's current node and mode.
          return (YangContext)node;
       } else {
-         YangContext fullContext = new YangContext(this.getContextSupport());
+         YangContextSupport bindings = this.getContextSupport();
+         YangContextSupport evaluation = new YangContextSupport(bindings.getNamespaceContext(),
+                 bindings.getFunctionContext(), bindings.getVariableContext(), bindings.getNavigator());
+         evaluation.setContextData(node);
+         YangContext fullContext = new YangContext(evaluation);
          if (node instanceof List) {
             fullContext.setNodeSet((List)node);
          } else {
@@ -177,11 +185,18 @@ public class YangXPathImpl implements YangXPath {
    }
 
    public YangContextSupport getContextSupport() {
-      if (this.support == null) {
-         this.support = new YangContextSupport(this.createNamespaceContext(), this.createFunctionContext(), this.createVariableContext(), this.getNavigator());
+      YangContextSupport bindings = this.support;
+      if (bindings == null) {
+         synchronized (this) {
+            bindings = this.support;
+            if (bindings == null) {
+               bindings = new YangContextSupport(this.createNamespaceContext(), this.createFunctionContext(),
+                       this.createVariableContext(), this.getNavigator());
+               this.support = bindings;
+            }
+         }
       }
-
-      return this.support;
+      return bindings;
    }
 
    public Navigator getNavigator() {

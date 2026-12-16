@@ -19,16 +19,15 @@ public class YangFunctionContext extends XPathFunctionContext {
       super(false);
    }
 
-   private YangFunctionContext(boolean includeExtensionFunctions) {
-      super(includeExtensionFunctions);
+   static {
+      YANG10_FUNCTION_CONTEXT.registerYang10Functions();
+      YANG11_FUNCTION_CONTEXT.registerYang11Functions();
    }
 
    public static YangFunctionContext getInstance(String yangVersion) {
       if (yangVersion.equals("1.1")) {
-         YANG11_FUNCTION_CONTEXT.registerYang11Functions();
          return YANG11_FUNCTION_CONTEXT;
       } else if (yangVersion.equals("1")) {
-         YANG10_FUNCTION_CONTEXT.registerYang10Functions();
          return YANG10_FUNCTION_CONTEXT;
       } else {
          throw new IllegalArgumentException("invalid yang-version");
