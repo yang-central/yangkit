@@ -16,6 +16,7 @@ import org.yangcentral.yangkit.model.api.stmt.Module;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -274,18 +275,17 @@ public class ModelUtil {
    }
 
    public static Namespace getNamespace(Module module) {
-      URI namespace = null;
-      String prefix = null;
-      if (module instanceof MainModule) {
-         namespace = ((MainModule)module).getNamespace().getUri();
-         prefix = ((MainModule)module).getPrefix().getArgStr();
-      } else {
-         SubModule sb = (SubModule)module;
-         MainModule mainModule = (MainModule)sb.getBelongsto().getMainModules().get(0);
-         namespace = mainModule.getNamespace().getUri();
-         prefix = mainModule.getPrefix().getArgStr();
+      MainModule main = module instanceof MainModule ? (MainModule) module
+              : ((SubModule) module).getBelongsto().getMainModules().get(0);
+      URI namespace = main.getNamespace().getUri();
+      String prefix = main.getPrefix().getArgStr();
+      // The module is bound before its children. Never reuse a stale or overridden binding.
+      YangContext context = main.getContext();
+      Namespace bound = context == null ? null : context.getNamespace();
+      if (bound != null && namespace.toString().equals(bound.getUri().toString())
+              && Objects.equals(prefix, bound.getPrefix())) {
+         return bound;
       }
-
       return new Namespace(namespace, prefix);
    }
 

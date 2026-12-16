@@ -20,8 +20,8 @@ public abstract class YangStatementImpl implements YangStatement {
    private YangContext context;
    private Position position;
    private String argStr;
-   private final List<YangElement> subElements = new ArrayList<>();
-   private final List<YangUnknown> unknowns = new ArrayList<>();
+   private final ArrayList<YangElement> subElements = new ArrayList<>(0);
+   private volatile List<YangUnknown> unknowns;
    //protected boolean isBuilt;
    protected boolean isBuilding;
    //protected boolean isValidated;
@@ -185,14 +185,34 @@ public abstract class YangStatementImpl implements YangStatement {
       return null;
    }
 
+   private List<YangUnknown> readUnknowns() {
+      List<YangUnknown> list = unknowns;
+      return list == null ? Collections.emptyList() : list;
+   }
+
+   // The public getter exposes a live mutable list used by refine and deviation.
+   // Internal reads on statements without extensions need no allocation.
    public List<YangUnknown> getUnknowns() {
-      return this.unknowns;
+      return mutableUnknowns();
+   }
+
+   private List<YangUnknown> mutableUnknowns() {
+      List<YangUnknown> list = unknowns;
+      if (list == null) {
+         synchronized (this) {
+            if (unknowns == null) {
+               unknowns = new ArrayList<>(0);
+            }
+            list = unknowns;
+         }
+      }
+      return list;
    }
 
    @Override
    public List<YangUnknown> getUnknowns(QName keyword) {
       List<YangUnknown> matched = new ArrayList<>();
-      for(YangUnknown unknown:unknowns){
+      for(YangUnknown unknown : readUnknowns()){
          if (unknown.getYangKeyword().equals(keyword)) {
             matched.add(unknown);
          }
@@ -209,7 +229,7 @@ public abstract class YangStatementImpl implements YangStatement {
          }
          return unknownList.get(0);
       }
-      for(YangUnknown unknown:unknowns){
+      for(YangUnknown unknown : readUnknowns()){
          if(unknown.getYangKeyword() == null || unknown.getArgStr() == null){
             continue;
          }
@@ -223,7 +243,7 @@ public abstract class YangStatementImpl implements YangStatement {
    private List<YangUnknown> getUnknowns(String keyword) {
       List<YangUnknown> targetUnknowns = new ArrayList<>();
 
-      for (YangUnknown unknown : this.unknowns) {
+      for (YangUnknown unknown : readUnknowns()) {
          if (unknown.getKeyword().equals(keyword)) {
             targetUnknowns.add(unknown);
          }
@@ -590,7 +610,7 @@ public abstract class YangStatementImpl implements YangStatement {
          return false;
       } else {
          if (yangElement instanceof YangStatement) {
-            YangStatementImpl yangStatement = (YangStatementImpl)yangElement;
+            YangStatement yangStatement = (YangStatement)yangElement;
             yangStatement.setParentStatement(this);
          }
          seq++;
@@ -601,7 +621,7 @@ public abstract class YangStatementImpl implements YangStatement {
    public boolean addChild(int index, YangElement yangElement) {
       this.subElements.add(index, yangElement);
       if (yangElement instanceof YangStatement) {
-         YangStatementImpl yangStatement = (YangStatementImpl)yangElement;
+         YangStatement yangStatement = (YangStatement)yangElement;
          yangStatement.setParentStatement(this);
       }
       seq++;
@@ -628,7 +648,7 @@ public abstract class YangStatementImpl implements YangStatement {
          }
          this.subElements.set(index, yangElement);
          if (yangElement instanceof YangStatement) {
-            YangStatementImpl yangStatement = (YangStatementImpl)yangElement;
+            YangStatement yangStatement = (YangStatement)yangElement;
             yangStatement.setParentStatement(this);
          }
          seq++;
@@ -672,7 +692,7 @@ public abstract class YangStatementImpl implements YangStatement {
       } else {
          YangElement element = this.subElements.remove(pos);
          if (element instanceof YangStatement) {
-            YangStatementImpl statement = (YangStatementImpl)element;
+            YangStatement statement = (YangStatement)element;
             if(statement.getParentStatement() == this){
                statement.setParentStatement(null);
             }
@@ -716,7 +736,9 @@ public abstract class YangStatementImpl implements YangStatement {
    }
    protected void clearSelf() {
 
-      this.unknowns.clear();
+      if (unknowns != null) {
+         unknowns.clear();
+      }
       this.isBuilding = false;
       this.isValidating = false;
       this.buildPhase = null;
@@ -816,7 +838,7 @@ public abstract class YangStatementImpl implements YangStatement {
             continue;
          }
          if (subElement instanceof YangUnknown) {
-            unknowns.add((YangUnknown) subElement);
+            mutableUnknowns().add((YangUnknown) subElement);
          }
       }
 
@@ -896,8 +918,8 @@ public abstract class YangStatementImpl implements YangStatement {
 
    public YangStatement clone() {
       try {
-         Constructor<? extends YangStatement> constructor = null;
-         YangStatement clonedStatement = null;
+         Constructor<? extends YangStatementImpl> constructor;
+         YangStatementImpl clonedStatement;
          if (this instanceof YangUnknown) {
             constructor = this.getClass().getConstructor(String.class, String.class);
             clonedStatement = constructor.newInstance(((YangUnknown)this).getKeyword(), this.getArgStr());
@@ -905,7 +927,7 @@ public abstract class YangStatementImpl implements YangStatement {
             constructor = this.getClass().getConstructor(String.class);
             clonedStatement = constructor.newInstance(this.getArgStr());
          }
-         //clonedStatement.setElementPosition(this.getElementPosition());
+         clonedStatement.subElements.ensureCapacity(subElements.size());
          for (YangElement subElement : this.getSubElements()) {
             if (subElement instanceof YangStatement) {
                YangStatement subStatement = (YangStatement) subElement;
@@ -913,7 +935,7 @@ public abstract class YangStatementImpl implements YangStatement {
             }
          }
 
-         ((YangStatementImpl)clonedStatement).clonedBy = this;
+         clonedStatement.clonedBy = this;
          return clonedStatement;
       } catch (NoSuchMethodException e) {
          e.printStackTrace();
@@ -999,7 +1021,7 @@ public abstract class YangStatementImpl implements YangStatement {
    }
 
    public List<YangStatement> getEffectiveSubStatements() {
-      List<YangStatement> subStatements = new ArrayList<>(this.unknowns);
+      List<YangStatement> subStatements = new ArrayList<>(readUnknowns());
       return subStatements;
    }
 
@@ -1042,9 +1064,10 @@ public abstract class YangStatementImpl implements YangStatement {
    }
    private ValidatorResult buildUnknowns(){
       ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder();
-      int size = unknowns.size();
+      List<YangUnknown> extensions = readUnknowns();
+      int size = extensions.size();
       for(int i = 0; i < size;i++){
-         YangUnknown unknown = unknowns.get(i);
+         YangUnknown unknown = extensions.get(i);
          YangUnknown newUnknown = transformUnknown(unknown);
          if(unknown != newUnknown){
             int index = getChildIndex(unknown);
