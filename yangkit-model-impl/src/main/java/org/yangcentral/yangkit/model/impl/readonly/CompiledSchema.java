@@ -17,6 +17,9 @@ import java.util.*;
 import static org.yangcentral.yangkit.model.impl.readonly.StatementView.readOnly;
 
 final class CompiledSchema implements YangSchemaContext, Branch {
+    private final Map<String, String> origins;
+    Position position(Position position) { return SourceIndex.at(origins, position); }
+
     private final Map<String, ModuleView> byName = new LinkedHashMap<>();
     private final Map<String, List<Declaration>> files = new LinkedHashMap<>();
     private final List<ValidatorRecord<?, ?>> warnings = new ArrayList<>();
@@ -28,6 +31,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
 
     CompiledSchema(Map<MainModule, Declaration> definitions, Map<String, List<YangElement>> parsedFiles,
                    List<SchemaNode> sourceRoots, ValidatorResult result, SourceIndex sources) {
+        origins = sources.origins();
         for (Map.Entry<MainModule, Declaration> entry : definitions.entrySet()) {
             MainModule parsed = entry.getKey();
             byName.put(parsed.getArgStr(), new ModuleView(this, entry.getValue(), parsed.getOriginalString()));
@@ -164,7 +168,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         Map<String, List<YangElement>> result = new LinkedHashMap<>();
         files.forEach((source, file) -> {
             List<YangElement> elements = new ArrayList<>();
-            for (Declaration item : file) elements.add(item.isComment() ? item.comment() : byName.get(item.argument));
+            for (Declaration item : file) elements.add(item.isComment() ? item.comment(position(item.position)) : byName.get(item.argument));
             result.put(source, Collections.unmodifiableList(elements));
         });
         return Collections.unmodifiableMap(result);

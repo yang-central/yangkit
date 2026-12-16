@@ -10,6 +10,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * @author : frank feng
@@ -18,7 +19,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class YangStatementRegister {
     private static final YangStatementRegister ourInstance = new YangStatementRegister();
     private Map<QName, YangStatementParserPolicy> policyMap = new ConcurrentHashMap();
-    private Class<? extends YangUnknown> defaultUnknownClass;
+    private final AtomicLong generation = new AtomicLong();
+    private volatile Class<? extends YangUnknown> defaultUnknownClass;
+
+    /** Changes to statement factories invalidate detached syntax in source repositories. */
+    public long getGeneration() { return generation.get(); }
+
     private Class<? extends YangSchemaContext> yangSchemaContextClass;
 
     public static YangStatementRegister getInstance() {
@@ -60,6 +66,7 @@ public class YangStatementRegister {
     }
     public void registerDefaultUnknown(Class<?extends YangUnknown> clazz){
         defaultUnknownClass = clazz;
+        generation.incrementAndGet();
     }
 
     public YangSchemaContext getSchemeContextInstance() {
@@ -83,15 +90,12 @@ public class YangStatementRegister {
     }
 
     public void register(QName keyword, YangStatementParserPolicy statementPolicy) {
-        if (this.policyMap.containsKey(keyword)) {
-            this.policyMap.replace(keyword, statementPolicy);
-        } else {
-            this.policyMap.put(keyword, statementPolicy);
-        }
+        policyMap.put(keyword, statementPolicy);
+        generation.incrementAndGet();
     }
 
     public void unRegister(QName keyword) {
-        this.policyMap.remove(keyword);
+        if (policyMap.remove(keyword) != null) generation.incrementAndGet();
     }
 
 }

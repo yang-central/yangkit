@@ -16,7 +16,7 @@ import java.util.zip.ZipFile;
 final class ArchiveFixture {
     private ArchiveFixture() {}
 
-    static YangSchemaContext load(boolean readOnly) throws Exception {
+    static Map<String, String> sources() throws Exception {
         Map<String, String> sources = new LinkedHashMap<>();
         String path = System.getProperty("schema.archive");
         if (path == null) throw new IllegalArgumentException("Specify -Dschema.archive=<zip>");
@@ -35,6 +35,11 @@ final class ArchiveFixture {
                 }
             }
         }
+        return sources;
+    }
+
+    static YangSchemaContext load(boolean readOnly) throws Exception {
+        Map<String, String> sources = sources();
         if (readOnly) return YangYinParser.compileReadOnly(sources);
         YangSchemaContext schema = null;
         for (Map.Entry<String, String> source : sources.entrySet()) {

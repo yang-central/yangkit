@@ -167,12 +167,12 @@ final class Bounds {
                 SectionExpression inherited = d.kind == LENGTH
                         ? ((YangString) base.getRestriction()).getEffectiveLength()
                         : ((YangInteger<?>) base.getRestriction()).getEffectiveRange();
-                if (inherited != null && !isSubSet(inherited)) throw invalid("Interval outside base type at " + d.position);
+                if (inherited != null && !isSubSet(inherited)) throw invalid("Interval outside base type at " + getElementPosition());
             }
         }
 
         @SuppressWarnings("unchecked")
-        private static List<Section> parse(Declaration d, Comparable min, Comparable max) {
+        private List<Section> parse(Declaration d, Comparable min, Comparable max) {
             List<Section> result = new ArrayList<>();
             try {
                 for (String part : d.argument.split("\\|", -1)) {
@@ -185,7 +185,7 @@ final class Bounds {
                     }
                     result.add(new Section(hi, lo));
                 }
-            } catch (IllegalArgumentException e) { throw invalid("Invalid interval at " + d.position); }
+            } catch (IllegalArgumentException e) { throw invalid("Invalid interval at " + getElementPosition()); }
             return Collections.unmodifiableList(result);
         }
         private static Comparable value(String text, Comparable min, Comparable max) {

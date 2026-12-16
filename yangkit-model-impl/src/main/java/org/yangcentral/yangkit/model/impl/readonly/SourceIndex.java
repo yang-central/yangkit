@@ -1,10 +1,12 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
+import org.yangcentral.yangkit.base.Position;
 import org.yangcentral.yangkit.model.api.stmt.Import;
 import org.yangcentral.yangkit.model.api.stmt.MainModule;
 import org.yangcentral.yangkit.model.api.stmt.YangStatement;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +21,29 @@ final class SourceIndex {
     private final Map<YangStatement, Declaration> declarations = new IdentityHashMap<>();
     private final Map<YangStatement, YangStatement> parents = new IdentityHashMap<>();
     private final List<YangStatement> paths = new ArrayList<>();
+
+    private final Map<String, String> origins = new HashMap<>();
+
+    void bind(Declaration root, String source) {
+        if (origins.put(root.position.getSource(), source) != null) {
+            throw DeclarationContext.invalid("Duplicate module " + root.argument + " at " + source);
+        }
+    }
+
+    Declaration definition(MainModule module) {
+        Declaration cached = declarations.get(module);
+        return cached == null ? Declaration.capture(module, this) : cached;
+    }
+
+    Map<String, String> origins() { return new HashMap<>(origins); }
+
+    Position position(Position position) { return at(origins, position); }
+
+    static Position at(Map<String, String> origins, Position position) {
+        if (position == null || origins.isEmpty()) return position;
+        String source = origins.get(position.getSource());
+        return source == null ? position : new Position(source, position.getLocation());
+    }
 
     void put(YangStatement source, Declaration d) {
         declarations.put(source, d);

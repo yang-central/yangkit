@@ -28,6 +28,11 @@ final class Declaration {
 
     private Declaration(YangBuiltinKeyword kind, String argument, Position position,
                         List<Declaration> children, boolean blockComment, String extensionKeyword) {
+        this(kind, argument, position, children, blockComment, extensionKeyword, true);
+    }
+
+    private Declaration(YangBuiltinKeyword kind, String argument, Position position,
+                        List<Declaration> children, boolean blockComment, String extensionKeyword, boolean compile) {
         this.extensionKeyword = extensionKeyword;
         boolean extensions = false;
         for (Declaration child : children) extensions |= child.extensionKeyword != null;
@@ -38,9 +43,9 @@ final class Declaration {
         this.argument = argument;
         this.position = position;
         this.children = children;
-        xpath = kind == WHEN || kind == MUST || kind == PATH ? Expressions.compile(this) : null;
-        regex = kind == PATTERN ? new Bounds.Regex(this) : null;
-        enumValues = kind == TYPE && "enumeration".equals(argument) ? new EnumValues.Table(this) : null;
+        xpath = compile && (kind == WHEN || kind == MUST || kind == PATH) ? Expressions.compile(this) : null;
+        regex = compile && kind == PATTERN ? new Bounds.Regex(this) : null;
+        enumValues = compile && kind == TYPE && "enumeration".equals(argument) ? new EnumValues.Table(this) : null;
         this.blockComment = blockComment;
     }
 
@@ -66,8 +71,26 @@ final class Declaration {
 
     static Declaration capture(YangElement element, SourceIndex sources) {
         Declaration declaration = captureElement(element, sources);
-        if (element instanceof YangStatement) sources.put((YangStatement) element, declaration);
+        if (sources != null && element instanceof YangStatement) sources.put((YangStatement) element, declaration);
         return declaration;
+    }
+
+    // Editable contexts run all semantic checks later, during their own validate().
+    static Declaration syntax(YangElement element) {
+        if (element instanceof YangComment) return capture(element, null);
+        YangStatement statement = (YangStatement) element;
+        String extension = null;
+        YangBuiltinKeyword keyword = null;
+        if (element.getClass() == DefaultYangUnknown.class) {
+            extension = ((YangUnknown) statement).getKeyword();
+        } else if (element instanceof YangBuiltinStatement) {
+            keyword = YangBuiltinKeyword.from(statement.getYangKeyword());
+        }
+        if (keyword == null && extension == null) throw unsupported("Unknown handler at " + element.getElementPosition());
+        List<Declaration> children = new ArrayList<>();
+        for (YangElement child : statement.getSubElements()) children.add(syntax(child));
+        return new Declaration(keyword, statement.getArgStr(), element.getElementPosition(),
+                Collections.unmodifiableList(children), false, extension, false);
     }
 
     private static Declaration captureElement(YangElement element, SourceIndex sources) {
@@ -197,7 +220,7 @@ final class Declaration {
                 || kind == CHOICE || kind == CASE || kind == ACTION || kind == NOTIFICATION || kind == RPC;
     }
 
-    YangComment comment() {
+    YangComment comment(Position position) {
         YangComment copy = new YangComment();
         copy.setComment(argument);
         copy.setElementPosition(position);

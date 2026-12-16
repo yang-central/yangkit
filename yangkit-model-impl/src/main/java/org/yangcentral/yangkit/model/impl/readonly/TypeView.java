@@ -108,10 +108,10 @@ final class TypeView extends StatementView implements Type {
                 try {
                     if (!names.add(member.argument) || number == null
                             || explicit != null && !number.equals(Integer.valueOf(explicit.argument))) {
-                        throw invalid("Invalid derived enum at " + member.position);
+                        throw invalid("Invalid derived enum at " + positionOf(member));
                     }
                 } catch (NumberFormatException e) {
-                    throw invalid("Invalid derived enum value at " + member.position);
+                    throw invalid("Invalid derived enum value at " + positionOf(member));
                 }
             }
             throw DeclarationContext.unsupported("Derived enumeration subset at " + getElementPosition());

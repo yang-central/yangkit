@@ -23,6 +23,12 @@ import static org.yangcentral.yangkit.model.api.schema.SchemaCompilationExceptio
  * checks placement constraints and publishes a separate graph with no back references.
  */
 public final class DeclarationContext extends YangSchemaContextImpl {
+    private final SourceIndex sources = new SourceIndex();
+
+    public void addSource(String source, DeclarationFile.Input input) {
+        input.attach(this, source, sources);
+    }
+
     static SchemaCompilationException invalid(String message) {
         return new SchemaCompilationException(INVALID_MODEL, message);
     }
@@ -43,22 +49,21 @@ public final class DeclarationContext extends YangSchemaContextImpl {
         if (getParseResult().size() != getModules().size() || !getImportOnlyModules().isEmpty()) {
             throw unsupported("Expected one distinct main module per source");
         }
-        SourceIndex sources = new SourceIndex();
         Map<MainModule, Declaration> definitions = new LinkedHashMap<>();
         Map<String, URI> namespaces = new HashMap<>();
         for (Module module : getModules()) {
             if (!(module instanceof MainModule) || namespaces.containsKey(module.getArgStr())) {
                 throw unsupported("Expected one revision per main module");
             }
-            Declaration definition = Declaration.capture(module, sources);
+            Declaration definition = sources.definition((MainModule) module);
             URI namespace;
             try {
                 namespace = URI.create(definition.find(NAMESPACE).argument);
             } catch (IllegalArgumentException e) {
-                throw invalid("Invalid module namespace at " + definition.position);
+                throw invalid("Invalid module namespace at " + sources.position(definition.position));
             }
             if (namespaces.containsValue(namespace)) {
-                throw invalid("Duplicate module namespace at " + definition.position);
+                throw invalid("Duplicate module namespace at " + sources.position(definition.position));
             }
             namespaces.put(module.getArgStr(), namespace);
             definitions.put((MainModule) module, definition);
@@ -73,7 +78,7 @@ public final class DeclarationContext extends YangSchemaContextImpl {
                 Declaration prefix = child.find(PREFIX);
                 URI namespace = namespaces.get(child.argument);
                 if (prefix == null || namespace == null || prefixes.put(prefix.argument, namespace) != null) {
-                    throw invalid("Unresolved import or duplicate prefix at " + child.position);
+                    throw invalid("Unresolved import or duplicate prefix at " + sources.position(child.position));
                 }
             }
             checkHandlers(definition, prefixes);
@@ -103,15 +108,15 @@ public final class DeclarationContext extends YangSchemaContextImpl {
         return new CompiledSchema(definitions, getParseResult(), getSchemaNodeChildren(), result, sources);
     }
 
-    private static void checkHandlers(Declaration d, Map<String, URI> prefixes) {
+    private void checkHandlers(Declaration d, Map<String, URI> prefixes) {
         if (d.extensionKeyword != null) {
             String keyword = d.extensionKeyword;
             int colon = keyword.indexOf(':');
             URI namespace = colon < 0 ? null : prefixes.get(keyword.substring(0, colon));
-            if (namespace == null) throw invalid("Unresolved extension " + keyword + " at " + d.position);
+            if (namespace == null) throw invalid("Unresolved extension " + keyword + " at " + sources.position(d.position));
             QName name = new QName(namespace, keyword.substring(colon + 1));
             if (YangStatementRegister.getInstance().getStatementParserPolicy(name) != null) {
-                throw unsupported("Custom extension handler for " + keyword + " at " + d.position);
+                throw unsupported("Custom extension handler for " + keyword + " at " + sources.position(d.position));
             }
         }
         for (Declaration child : d.children) checkHandlers(child, prefixes);

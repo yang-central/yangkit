@@ -9,6 +9,7 @@ import org.yangcentral.yangkit.base.YangElement;
 import org.yangcentral.yangkit.model.api.LenientValidationOptions;
 import org.yangcentral.yangkit.model.api.schema.*;
 import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationFile;
 import org.yangcentral.yangkit.model.api.stmt.Module;
 import org.yangcentral.yangkit.model.api.stmt.SubModule;
 import org.yangcentral.yangkit.model.api.stmt.YangStatement;
@@ -21,6 +22,7 @@ import javax.annotation.Nullable;
 import java.io.*;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.*;
 
 public class YangYinParser {
@@ -43,19 +45,106 @@ public class YangYinParser {
    /** Compile one file or a directory of YANG modules, without resolving external files. */
    public static YangSchemaContext compileReadOnly(File source)
            throws YangParserException, IOException, DocumentException {
+      DeclarationContext declarations = new DeclarationContext();
+      for (File file : readOnlyFiles(source)) {
+         try (InputStream input = new FileInputStream(file)) {
+            parse(input, file.getAbsolutePath(), declarations);
+         }
+      }
+      return declarations.compile();
+   }
+
+   private static List<File> readOnlyFiles(File source) {
       List<File> files = getYangFiles(source);
       if (files.isEmpty() || files.stream().anyMatch(file -> !file.getName().endsWith(".yang"))) {
          throw new SchemaCompilationException(SchemaCompilationException.Reason.UNSUPPORTED,
                  "Expected .yang sources at " + source);
       }
       files.sort(Comparator.comparing(File::getAbsolutePath));
-      DeclarationContext declarations = new DeclarationContext();
-      for (File file : files) {
-         try (InputStream input = new FileInputStream(file)) {
-            parse(input, file.getAbsolutePath(), declarations);
-         }
+      return files;
+   }
+
+   /** Reuse detached declarations while resolving every dependency in this invocation. */
+   public static YangSchemaContext compileReadOnly(File source, YangSourceRepository repository)
+           throws IOException, YangParserException {
+      long generation = YangStatementRegister.getInstance().getGeneration();
+      DeclarationContext context = new DeclarationContext();
+      for (File file : readOnlyFiles(source)) {
+         String name = file.getAbsolutePath();
+         context.addSource(name, repository.load(name, Files.readAllBytes(file.toPath()), generation));
       }
-      return declarations.compile();
+      return compile(context, generation);
+   }
+
+   /** Read a single UTF-8 YANG stream. As with parse, this method closes the input. */
+   public static YangSchemaContext compileReadOnly(InputStream input, String source, YangSourceRepository repository)
+           throws IOException, YangParserException {
+      long generation = YangStatementRegister.getInstance().getGeneration();
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      try (InputStream stream = input) {
+         byte[] block = new byte[8192];
+         int count;
+         while ((count = stream.read(block)) != -1) bytes.write(block, 0, count);
+      }
+      DeclarationContext context = new DeclarationContext();
+      context.addSource(source, repository.load(source, bytes.toByteArray(), generation));
+      return compile(context, generation);
+   }
+
+   /** Source names determine diagnostics and parse-result keys, not cache identity. */
+   public static YangSchemaContext compileReadOnly(Map<String, String> sources, YangSourceRepository repository)
+           throws IOException, YangParserException {
+      long generation = YangStatementRegister.getInstance().getGeneration();
+      DeclarationContext context = new DeclarationContext();
+      for (Map.Entry<String, String> entry : sources.entrySet()) {
+         String name = entry.getKey();
+         context.addSource(name, repository.load(name, entry.getValue().getBytes(StandardCharsets.UTF_8), generation));
+      }
+      return compile(context, generation);
+   }
+
+   private static YangSchemaContext compile(DeclarationContext context, long generation) {
+      YangSchemaContext schema = context.compile();
+      checkRegistry(generation);
+      return schema;
+   }
+
+   private static void checkRegistry(long generation) {
+      if (generation != YangStatementRegister.getInstance().getGeneration()) {
+         throw new ConcurrentModificationException("Statement registry changed during compilation");
+      }
+   }
+
+   /** Load UTF-8 YANG into a fresh editable context. Call validate() as with parse(File). */
+   public static YangSchemaContext parseWithRepository(File source, YangSourceRepository repository)
+           throws IOException, YangParserException {
+      YangStatementRegister register = YangStatementRegister.getInstance();
+      long generation = register.getGeneration();
+      YangSchemaContext context = register.getSchemeContextInstance();
+      context.setValidationOptions(LenientValidationOptions.STRICT);
+      List<File> files = getYangFiles(source);
+      if (files.isEmpty()) throw new IOException("No YANG files at " + source);
+      for (File file : files) {
+         String name = file.getAbsolutePath();
+         if (!name.endsWith(".yang")) throw new IOException("Expected UTF-8 YANG at " + name);
+         DeclarationFile.Input syntax = repository.load(name, Files.readAllBytes(file.toPath()), generation, true);
+         addElements(context, name, syntax.text(), syntax.instantiate(name), false);
+      }
+      checkRegistry(generation);
+      return context;
+   }
+
+   static DeclarationFile.Input parseDeclaration(InputStream stream, String id, boolean editable) throws IOException, YangParserException {
+      String text = readString(stream, StandardCharsets.UTF_8);
+      return new DeclarationFile.Input(text, parseYang(text, id), editable);
+   }
+
+   private static List<YangElement> parseYang(String text, String name) throws YangParserException {
+      YangParserEnv env = new YangParserEnv();
+      env.setYangStr(text);
+      env.setFilename(name);
+      env.setCurPos(0);
+      return new YangParser().parseYang(text, env);
    }
 
    /** Compile in-memory YANG texts keyed by source name. */
@@ -455,12 +544,7 @@ public class YangYinParser {
       if (isYang) {
          yangString = readString(inputStream, context instanceof DeclarationContext
                  ? StandardCharsets.UTF_8 : Charset.defaultCharset());
-         YangParser yangParser = new YangParser();
-         YangParserEnv env = new YangParserEnv();
-         env.setYangStr(yangString);
-         env.setFilename(moduleInfo);
-         env.setCurPos(0);
-         yangElements = yangParser.parseYang(yangString, env);
+         yangElements = parseYang(yangString, moduleInfo);
       } else {
          YinParser yinParser = new YinParser(moduleInfo);
          SAXReader reader = SAXReader.createDefault();
@@ -468,6 +552,11 @@ public class YangYinParser {
          yangElements = yinParser.parse(document);
       }
 
+      return addElements(context, moduleInfo, yangString, yangElements, importOnly);
+   }
+
+   private static YangSchemaContext addElements(YangSchemaContext context, String moduleInfo, String yangString,
+                                                List<YangElement> yangElements, boolean importOnly) {
       if(yangElements == null || yangElements.isEmpty()){
          return context;
       }

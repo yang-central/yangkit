@@ -37,8 +37,9 @@ abstract class StatementView implements YangStatement {
         return (declaration.kind == null ? declaration.extensionKeyword : declaration.kind.getKeyword()) + (getArgStr() == null ? "" : " " + getArgStr());
     }
     public String getArgStr() { return declaration.argument; }
+    final Position positionOf(Declaration d) { return module().schema.position(d.position); }
     public Position getElementPosition() {
-        return declaration.position == null && owner != null ? owner.getElementPosition() : declaration.position;
+        return declaration.position == null && owner != null ? owner.getElementPosition() : positionOf(declaration);
     }
     public YangStatement getParentStatement() { return owner; }
     public YangStatement clonedBy() {
@@ -74,7 +75,7 @@ abstract class StatementView implements YangStatement {
         List<YangElement> result = new ArrayList<>();
         for (Declaration item : declaration.children) {
             if (item.isComment()) {
-                if (clonedBy() == null) result.add(item.comment());
+                if (clonedBy() == null) result.add(item.comment(positionOf(item)));
             } else {
                 result.add(child(item));
             }

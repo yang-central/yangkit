@@ -28,14 +28,14 @@ final class Modifiers {
 
     void changeMust(NodeView target, ChangeView change, Declaration d, DeviateType mode) {
         if (!(target instanceof MustSupport) || mode == DeviateType.REPLACE) {
-            throw invalid("Incompatible must at " + d.position);
+            throw invalid("Incompatible must at " + change.positionOf(d));
         }
         List<Must> values = changedMusts.computeIfAbsent(target, n -> new ArrayList<>(n.declared(Must.class, MUST)));
         Must existing = null;
         for (Must value : values) if (d.argument.equals(value.getArgStr())) existing = value;
         if (mode == DeviateType.DELETE && existing != null) values.remove(existing);
         else if (mode != DeviateType.DELETE && existing == null) values.add(new MustView(d, target, change.module()));
-        else throw invalid("Conflicting must at " + d.position);
+        else throw invalid("Conflicting must at " + change.positionOf(d));
         if (mode != null) target.markDeviated();
     }
 
@@ -63,7 +63,7 @@ final class Modifiers {
         for (StatementView view : statements.getOrDefault(owner, Collections.emptyList())) {
             if (view.declaration == d) return view;
         }
-        throw invalid("Unbound modifier at " + d.position);
+        throw invalid("Unbound modifier at " + owner.positionOf(d));
     }
     void apply() {
         while (!pending.isEmpty()) {
@@ -142,7 +142,7 @@ final class AugmentView extends NodeView implements Augment, Branch, Definitions
         else ((AlternativeView) target).attach(this);
     }
     @Override StatementView child(Declaration d) {
-        if (target instanceof ChoiceView && d.isNode()) return ChoiceView.lookupCase(nodes, d);
+        if (target instanceof ChoiceView && d.isNode()) return ChoiceView.lookupCase(this, nodes, d);
         return d.isNode() ? lookup(nodes, d) : super.child(d);
     }
     public SchemaNode getTarget() { return target; }
@@ -176,10 +176,10 @@ abstract class ChangeView extends DescribedView implements MustSupport {
                 continue;
             }
             if (d.extensionKeyword != null || d.kind == UNIQUE || d.kind == TYPE) {
-                throw unsupported("Unsupported modifier at " + d.position);
+                throw unsupported("Unsupported modifier at " + positionOf(d));
             }
             if (d.kind == DEFAULT && target instanceof LeafList) {
-                throw unsupported("Changing leaf-list defaults at " + d.position);
+                throw unsupported("Changing leaf-list defaults at " + positionOf(d));
             }
             if (d.kind == CONFIG && !(target instanceof ConfigSupport)
                     || d.kind == UNITS && !(target instanceof TypedDataNode)
@@ -187,19 +187,19 @@ abstract class ChangeView extends DescribedView implements MustSupport {
                     || d.kind == DEFAULT && !(target instanceof Leaf || target instanceof Choice)
                     || d.kind == PRESENCE && !(target instanceof Container)
                     || (d.kind == MAXELEMENTS || d.kind == MINELEMENTS) && !(target instanceof MultiInstancesDataNode)) {
-                throw invalid("Incompatible modifier at " + d.position);
+                throw invalid("Incompatible modifier at " + positionOf(d));
             }
             // Config is inherited even without an explicit statement. Refine
             // (mode == null) may override it, deviate must use replace.
             if (d.kind == CONFIG && mode != null) {
-                if (mode != DeviateType.REPLACE) throw invalid("Expected deviate replace for config at " + d.position);
+                if (mode != DeviateType.REPLACE) throw invalid("Expected deviate replace for config at " + positionOf(d));
                 target.patch(d, false, true);
                 continue;
             }
             Declaration old = target.find(d.kind);
             if ((mode == DeviateType.ADD && old != null) || (mode == DeviateType.REPLACE && old == null)
                     || (mode == DeviateType.DELETE && (old == null || !Objects.equals(d.argument, old.argument)))) {
-                throw invalid("Conflicting deviation at " + d.position);
+                throw invalid("Conflicting deviation at " + positionOf(d));
             }
             target.patch(d, mode == DeviateType.DELETE, mode != null);
         }

@@ -254,7 +254,7 @@ class MountedSchemaTest {
         }
     }
 
-    private static boolean sameDiagnostic(ValidatorRecord<?, ?> expected, ValidatorRecord<?, ?> actual) {
+    static boolean sameDiagnostic(ValidatorRecord<?, ?> expected, ValidatorRecord<?, ?> actual) {
         if (expected.getSeverity() != actual.getSeverity() || expected.getErrorTag() != actual.getErrorTag()
                 || !Objects.equals(expected.getErrorAppTag(), actual.getErrorAppTag())
                 || !Objects.equals(expected.getErrorMsg().getMessage(), actual.getErrorMsg().getMessage())) {

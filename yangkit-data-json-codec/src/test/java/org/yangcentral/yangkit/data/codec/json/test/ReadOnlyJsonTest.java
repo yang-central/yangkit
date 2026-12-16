@@ -7,6 +7,7 @@ import org.yangcentral.yangkit.common.api.validate.ValidatorResultBuilder;
 import org.yangcentral.yangkit.data.api.model.YangDataDocument;
 import org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonCodec;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.parser.YangSourceRepository;
 import org.yangcentral.yangkit.parser.YangYinParser;
 
 import java.io.ByteArrayInputStream;
@@ -29,6 +30,18 @@ class ReadOnlyJsonTest {
                 + "container a {uses g;} container b {uses g {refine count {must '. > 1';}}}}";
         YangSchemaContext schema = YangYinParser.compileReadOnly(new ByteArrayInputStream(
                 yang.getBytes(StandardCharsets.UTF_8)), "sites.yang");
+        checkDocuments(schema);
+        YangSourceRepository repo = new YangSourceRepository(1, 1 << 20);
+        YangSchemaContext first = YangYinParser.compileReadOnly(new ByteArrayInputStream(
+                yang.getBytes(StandardCharsets.UTF_8)), "first.yang", repo);
+        YangSchemaContext second = YangYinParser.compileReadOnly(new ByteArrayInputStream(
+                yang.getBytes(StandardCharsets.UTF_8)), "second.yang", repo);
+        assertEquals(1, repo.stats().hits);
+        repo.clear();
+        checkDocuments(first, second);
+    }
+
+    private static void checkDocuments(YangSchemaContext... contexts) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         String json = "{'ietf-restconf:data':{'sites:a':{'id':'a','ref':'a','tags':['x','y'],'count':1,'extra':'ok'},"
                 + "'sites:b':{'id':'b','ref':'b','count':2}}}";
@@ -38,6 +51,7 @@ class ReadOnlyJsonTest {
         try {
             List<Future<Boolean>> results = new ArrayList<>();
             for (int i = 0; i < 16; i++) {
+                YangSchemaContext schema = contexts[(i + i / inputs.length) % contexts.length];
                 String payload = inputs[i % inputs.length].replace('\'', '"');
                 results.add(pool.submit(() -> {
                     YangDataDocumentJsonCodec codec = new YangDataDocumentJsonCodec(schema);

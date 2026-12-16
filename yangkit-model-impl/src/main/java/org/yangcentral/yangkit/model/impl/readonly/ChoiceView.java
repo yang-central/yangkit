@@ -31,7 +31,7 @@ abstract class AlternativeView extends NodeView implements Branch, DataDefContai
     }
     @Override StatementView child(Declaration d) {
         if (!d.isNode()) return super.child(d);
-        return this instanceof Choice ? ChoiceView.lookupCase(nodes, d) : lookup(nodes, d);
+        return this instanceof Choice ? ChoiceView.lookupCase(this, nodes, d) : lookup(nodes, d);
     }
 }
 
@@ -47,13 +47,13 @@ final class ChoiceView extends AlternativeView implements Choice {
         }
         return result.toArray(new NodeView[0]);
     }
-    static StatementView lookupCase(NodeView[] nodes, Declaration d) {
+    static StatementView lookupCase(StatementView owner, NodeView[] nodes, Declaration d) {
         for (NodeView node : nodes) {
             CaseView item = (CaseView) node;
             if (item.declaration == d) return item;
             if (item.isShortCase() && item.nodes[0].declaration == d) return item.nodes[0];
         }
-        throw invalid("Missing case at " + d.position);
+        throw invalid("Missing case at " + owner.positionOf(d));
     }
     public List<Case> getCases() {
         List<Case> cases = new ArrayList<>();
