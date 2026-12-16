@@ -1,5 +1,6 @@
 package org.yangcentral.yangkit.model.impl.stmt;
 
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
 import org.yangcentral.yangkit.base.BuildPhase;
 import org.yangcentral.yangkit.base.ErrorCode;
 import org.yangcentral.yangkit.base.YangBuiltinKeyword;
@@ -79,7 +80,8 @@ public abstract class DataDefinitionImpl extends EntityImpl implements DataDefin
 
    public ValidatorResult validateWhen() {
       ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder();
-      if (this.when == null) {
+      // The read-only binder checks sibling conditions against the completed tree.
+      if (this.when == null || (getContext() != null && getContext().getSchemaContext() instanceof DeclarationContext)) {
          return validatorResultBuilder.build();
       } else if (this.whenValidating) {
          validatorResultBuilder.addRecord(ModelUtil.reportError(this,ErrorCode.CIRCLE_REFERNCE.getFieldName()));

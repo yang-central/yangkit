@@ -1,5 +1,6 @@
 package org.yangcentral.yangkit.model.impl.stmt;
 
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
 import org.yangcentral.yangkit.base.*;
 import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
@@ -345,6 +346,10 @@ public class ListImpl extends ContainerDataNodeImpl implements YangList {
       validatorResultBuilder.merge(super.buildSelf(phase));
       switch (phase) {
          case SCHEMA_TREE:{
+            // Read-only bindings resolve keys and unique paths after all uses have been mounted.
+            if (getContext().getSchemaContext() instanceof DeclarationContext) {
+               break;
+            }
             if (this.getKey() != null) {
                validatorResultBuilder.merge(this.validateKey(this.getKey()));
             }

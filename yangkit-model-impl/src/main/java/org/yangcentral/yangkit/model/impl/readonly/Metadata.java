@@ -5,9 +5,11 @@ import org.yangcentral.yangkit.model.api.restriction.*;
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.model.api.stmt.type.Length;
 import org.yangcentral.yangkit.model.api.stmt.type.Pattern;
+import org.yangcentral.yangkit.model.api.stmt.type.Range;
 
 import java.math.BigInteger;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -20,6 +22,15 @@ final class Metadata {
 
     static StatementView create(Declaration d, StatementView parent) {
         switch (d.kind) {
+            case WHEN: return new SiblingWhen(d, parent);
+            case ENUM: return new EnumValues.Member(d, parent);
+            case VALUE: return new EnumValues.Number(d, parent);
+            case MINELEMENTS: return new MinView(d, parent);
+            case MAXELEMENTS: return new MaxView(d, parent);
+            case ORDEREDBY: return new OrderView(d, parent);
+            case ARGUMENT: return new ArgumentView(d, parent);
+            case YINELEMENT: return new YinView(d, parent);
+            case REVISIONDATE: return new RevisionDateView(d, parent);
             case NAMESPACE: return new NamespaceView(d, parent);
             case PREFIX: return new PrefixView(d, parent);
             case YANGVERSION: return new VersionView(d, parent);
@@ -39,6 +50,37 @@ final class Metadata {
         }
     }
 
+    private static final class MinView extends StatementView implements MinElements {
+        MinView(Declaration d, StatementView p) { super(d, p); }
+        public Integer getValue() { return Integer.valueOf(getArgStr()); }
+    }
+    private static final class MaxView extends StatementView implements MaxElements {
+        MaxView(Declaration d, StatementView p) { super(d, p); }
+        public boolean isUnbounded() { return "unbounded".equals(getArgStr()); }
+        public Integer getValue() { return isUnbounded() ? null : Integer.valueOf(getArgStr()); }
+    }
+    private static final class OrderView extends StatementView implements OrderedBy {
+        OrderView(Declaration d, StatementView p) { super(d, p); }
+        public OrderBy getOrderedBy() { return OrderBy.getOrderBy(getArgStr()); }
+    }
+    private static final class RevisionDateView extends StatementView implements RevisionDate {
+        RevisionDateView(Declaration d, StatementView p) { super(d, p); }
+    }
+    private static final class YinView extends StatementView implements YinElement {
+        YinView(Declaration d, StatementView p) { super(d, p); }
+        public boolean value() { return Boolean.parseBoolean(getArgStr()); }
+    }
+    private static final class ArgumentView extends StatementView implements Argument {
+        ArgumentView(Declaration d, StatementView p) { super(d, p); }
+        public YinElement getYinElement() { return (YinElement) field(Declaration.YIN_FALSE.kind); }
+        public boolean isYinElement() { return getYinElement() != null && getYinElement().value(); }
+        public List<YangStatement> getEffectiveSubStatements() {
+            List<YangStatement> result = new ArrayList<>();
+            result.add(effective(Declaration.YIN_FALSE));
+            result.addAll(getUnknowns());
+            return Collections.unmodifiableList(result);
+        }
+    }
     private static final class NamespaceView extends StatementView implements Namespace {
         NamespaceView(Declaration d, StatementView p) { super(d, p); }
         public URI getUri() { return module().binding.getUri(); }
@@ -85,8 +127,11 @@ final class Metadata {
     private static final class DefaultView extends StatementView implements Default {
         DefaultView(Declaration d, StatementView p) { super(d, p); }
         public Object getValue() {
-            return "boolean".equals(owner.declaration.find(TYPE).argument)
-                    ? Boolean.valueOf(getArgStr()) : getArgStr();
+            switch (owner.declaration.find(TYPE).argument) {
+                case "boolean": return Boolean.valueOf(getArgStr());
+                case "uint32": return uint32(declaration);
+                default: return getArgStr();
+            }
         }
         public void setValue(Object value) { throw readOnly(); }
     }
@@ -99,10 +144,41 @@ final class Metadata {
         public Type getBaseType() { return null; }
         public YangStatement getReferenceStatement() { return null; }
         public Restriction<?> getRestriction() {
-            return "boolean".equals(getArgStr()) ? BOOLEAN : STRING;
+            switch (getArgStr()) {
+                case "boolean": return BOOLEAN;
+                case "string": return STRING;
+                case "uint32": return UINT32;
+                case "enumeration": return new EnumValues(this);
+                default: throw new IllegalStateException(getArgStr());
+            }
+        }
+        public List<YangStatement> getEffectiveSubStatements() {
+            if (declaration.enumValues == null) return super.getEffectiveSubStatements();
+            List<YangStatement> result = new ArrayList<>(new EnumValues(this).getEnums());
+            result.addAll(getUnknowns());
+            return Collections.unmodifiableList(result);
         }
     }
 
+    static Long uint32(Declaration d) {
+        try {
+            Long number = Long.valueOf(d.argument);
+            if (UINT32.evaluate(number)) return number;
+        } catch (NumberFormatException ignored) {
+            // Report lexical and range errors at the default statement.
+        }
+        throw DeclarationContext.invalid("Invalid uint32 default at " + d.position);
+    }
+
+    private static final UInt32 UINT32 = new UInt32() {
+        public Typedef getDerived() { return null; }
+        public boolean evaluate(Long value) { return value != null && value >= MIN && value <= MAX; }
+        public Long getMax() { return MAX; }
+        public Long getMin() { return MIN; }
+        public Range getRange() { return null; }
+        public Range getEffectiveRange() { return null; }
+        public ValidatorResult setRange(Range range) { throw readOnly(); }
+    };
     private static final YangBoolean BOOLEAN = new YangBoolean() {
         public Typedef getDerived() { return null; }
         public boolean evaluate(Boolean value) { return true; }

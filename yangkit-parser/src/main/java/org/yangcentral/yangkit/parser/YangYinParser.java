@@ -19,6 +19,8 @@ import org.yangcentral.yangkit.utils.file.FileUtil;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.*;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public class YangYinParser {
@@ -27,7 +29,7 @@ public class YangYinParser {
    }
 
    /**
-    * Experimental single-module read-only compiler. Unsupported constructs are
+    * Experimental read-only compiler. Unsupported constructs are
     * rejected with SchemaCompilationException, never silently dropped or expanded.
     * Input ownership follows parse(InputStream, String, YangSchemaContext).
     */
@@ -38,18 +40,33 @@ public class YangYinParser {
       return declarations.compile();
    }
 
-   /** Accepts a single YANG file or a directory containing one module. */
+   /** Compile one file or a directory of YANG modules, without resolving external files. */
    public static YangSchemaContext compileReadOnly(File source)
            throws YangParserException, IOException, DocumentException {
       List<File> files = getYangFiles(source);
-      if (files.size() != 1 || !files.get(0).getName().endsWith(".yang")) {
+      if (files.isEmpty() || files.stream().anyMatch(file -> !file.getName().endsWith(".yang"))) {
          throw new SchemaCompilationException(SchemaCompilationException.Reason.UNSUPPORTED,
-                 "Expected one .yang file at " + source);
+                 "Expected .yang sources at " + source);
       }
-      File file = files.get(0);
-      try (InputStream input = new FileInputStream(file)) {
-         return compileReadOnly(input, file.getAbsolutePath());
+      files.sort(Comparator.comparing(File::getAbsolutePath));
+      DeclarationContext declarations = new DeclarationContext();
+      for (File file : files) {
+         try (InputStream input = new FileInputStream(file)) {
+            parse(input, file.getAbsolutePath(), declarations);
+         }
       }
+      return declarations.compile();
+   }
+
+   /** Compile in-memory YANG texts keyed by source name. */
+   public static YangSchemaContext compileReadOnly(Map<String, String> sources)
+           throws YangParserException, IOException, DocumentException {
+      DeclarationContext declarations = new DeclarationContext();
+      for (Map.Entry<String, String> source : sources.entrySet()) {
+         parse(new ByteArrayInputStream(source.getValue().getBytes(StandardCharsets.UTF_8)),
+                 source.getKey(), declarations);
+      }
+      return declarations.compile();
    }
 
    // -------------------------------------------------------------------------
@@ -377,8 +394,8 @@ public class YangYinParser {
       return parse(dir, context);
    }
 
-   private static String readString(InputStream inputStream) throws IOException {
-      BufferedReader br = new BufferedReader(new InputStreamReader(inputStream));
+   private static String readString(InputStream inputStream, Charset charset) throws IOException {
+      BufferedReader br = new BufferedReader(new InputStreamReader(inputStream, charset));
 
       String temp = null;
       StringBuffer sb = new StringBuffer();
@@ -436,7 +453,8 @@ public class YangYinParser {
 
       String yangString = "";
       if (isYang) {
-         yangString = readString(inputStream);
+         yangString = readString(inputStream, context instanceof DeclarationContext
+                 ? StandardCharsets.UTF_8 : Charset.defaultCharset());
          YangParser yangParser = new YangParser();
          YangParserEnv env = new YangParserEnv();
          env.setYangStr(yangString);

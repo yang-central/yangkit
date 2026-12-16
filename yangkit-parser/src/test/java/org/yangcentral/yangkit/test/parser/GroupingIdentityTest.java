@@ -17,7 +17,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class GroupingIdentityTest {
     @Test
     void repeatedMountsKeepDistinctParentsAndListBindings() throws Exception {
-        YangSchemaContext schema = GroupingFixture.load(3, 2);
+        checkListBindings(GroupingFixture.load(3, 2));
+        checkListBindings(GroupingFixture.load(3, 2, true));
+    }
+
+    private void checkListBindings(YangSchemaContext schema) {
         YangList first = (YangList) child(schema, "site-0", "entry");
         YangList second = (YangList) child(schema, "site-1", "entry");
         assertNotSame(first, second);
@@ -98,7 +102,7 @@ class GroupingIdentityTest {
         }
     }
 
-    private static DataNode child(SchemaNodeContainer root, String... steps) {
+    static DataNode child(SchemaNodeContainer root, String... steps) {
         DataNode child = null;
         for (String step : steps) {
             SchemaNodeContainer parent = child == null ? root : (SchemaNodeContainer) child;

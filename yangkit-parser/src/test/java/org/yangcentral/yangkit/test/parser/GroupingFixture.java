@@ -6,6 +6,8 @@ import org.yangcentral.yangkit.parser.YangYinParser;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Synthetic two-module fixture. Each mount contributes 155 data nodes and 15 uses. */
 final class GroupingFixture {
@@ -14,6 +16,10 @@ final class GroupingFixture {
     private GroupingFixture() {}
 
     static YangSchemaContext load(int sites, int mounts) throws Exception {
+        return load(sites, mounts, false);
+    }
+
+    static Map<String, String> sources(int sites, int mounts) {
         if (mounts < 0 || mounts > sites) {
             throw new IllegalArgumentException("Expected 0 <= mounts <= sites");
         }
@@ -44,8 +50,17 @@ final class GroupingFixture {
             service.append("container site-").append(i).append(i < mounts ? " { uses d:adapter; }\n" : " {}\n");
         }
         service.append("}");
-        YangSchemaContext context = parse("definitions", definitions.toString(), null);
-        parse("sites", service.toString(), context);
+        Map<String, String> sources = new LinkedHashMap<>();
+        sources.put("definitions.yang", definitions.toString());
+        sources.put("sites.yang", service.toString());
+        return sources;
+    }
+
+    static YangSchemaContext load(int sites, int mounts, boolean readOnly) throws Exception {
+        Map<String, String> input = sources(sites, mounts);
+        if (readOnly) return YangYinParser.compileReadOnly(input);
+        YangSchemaContext context = parse("definitions", input.get("definitions.yang"), null);
+        parse("sites", input.get("sites.yang"), context);
         ValidatorResult result = context.validate();
         if (!result.isOk()) {
             throw new AssertionError(result.toString());

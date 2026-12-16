@@ -17,28 +17,53 @@ import java.util.*;
 import static org.yangcentral.yangkit.model.impl.readonly.StatementView.readOnly;
 
 final class CompiledSchema implements YangSchemaContext, Branch {
-    private final ModuleView module;
-    private final String source;
-    private final List<Declaration> file;
+    private final Map<String, ModuleView> byName = new LinkedHashMap<>();
+    private final Map<String, List<Declaration>> files = new LinkedHashMap<>();
     private final List<ValidatorRecord<?, ?>> warnings = new ArrayList<>();
+    private final List<SchemaNode> roots = new ArrayList<>();
+    private final List<List<Module>> importOrder = new ArrayList<>();
 
-    CompiledSchema(Declaration definition, MainModule parsed, String source,
-                   List<YangElement> elements, ValidatorResult result) {
-        this.source = source;
-        this.file = new ArrayList<>(elements.size());
-        for (YangElement element : elements) {
-            if (element == parsed) file.add(definition);
-            else if (element instanceof YangComment) file.add(Declaration.capture(element, false));
-            else throw DeclarationContext.unsupported("Multiple top-level statements in " + source);
+    CompiledSchema(Map<MainModule, Declaration> definitions, Map<String, List<YangElement>> parsedFiles,
+                   ValidatorResult result) {
+        for (Map.Entry<MainModule, Declaration> entry : definitions.entrySet()) {
+            MainModule parsed = entry.getKey();
+            byName.put(parsed.getArgStr(), new ModuleView(this, entry.getValue(), parsed.getOriginalString()));
         }
-        module = new ModuleView(this, definition, parsed.getOriginalString());
+        for (Map.Entry<String, List<YangElement>> source : parsedFiles.entrySet()) {
+            List<Declaration> file = new ArrayList<>();
+            boolean found = false;
+            for (YangElement element : source.getValue()) {
+                if (element instanceof YangComment) file.add(Declaration.capture(element));
+                else if (!found && element instanceof MainModule && definitions.containsKey(element)) {
+                    file.add(definitions.get(element));
+                    found = true;
+                } else throw DeclarationContext.unsupported("Multiple statements in " + source.getKey());
+            }
+            if (!found) throw DeclarationContext.invalid("No main module in " + source.getKey());
+            files.put(source.getKey(), file);
+        }
+        // Register every declaration before linking. Neither file order nor forward references matter.
+        for (ModuleView view : byName.values()) view.link();
+        Set<Module> remaining = new LinkedHashSet<>(byName.values());
+        while (!remaining.isEmpty()) {
+            List<Module> level = new ArrayList<>();
+            for (Module item : remaining) {
+                if (Collections.disjoint(remaining, item.getDependencies())) level.add(item);
+            }
+            if (level.isEmpty()) throw DeclarationContext.invalid("Circular module imports");
+            remaining.removeAll(level);
+            importOrder.add(Collections.unmodifiableList(level));
+        }
+        for (ModuleView view : byName.values()) view.bind();
+        for (ModuleView view : byName.values()) roots.addAll(view.getSchemaNodeChildren());
+        SiblingWhen.checkTree(this);
         if (result.getRecords() == null) return;
         for (ValidatorRecord<?, ?> record : result.getRecords()) {
             // Never keep a warning's parser statement (and thereby the entire build graph).
             if (!(record.getBadElement() instanceof YangStatement)) {
                 throw DeclarationContext.unsupported("Cannot detach diagnostic " + record);
             }
-            YangStatement bad = locate((YangStatement) record.getBadElement(), parsed);
+            YangStatement bad = locate((YangStatement) record.getBadElement());
             ValidatorRecordBuilder<Position, YangStatement> copy = new ValidatorRecordBuilder<>();
             copy.setBadElement(bad);
             copy.setErrorPath(bad.getElementPosition());
@@ -50,24 +75,29 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         }
     }
 
-    private YangStatement locate(YangStatement original, MainModule root) {
-        if (original == root) return module;
+    private YangStatement locate(YangStatement original) {
+        if (original instanceof MainModule) return byName.get(original.getArgStr());
         YangStatement parent = original.getParentStatement();
         if (parent == null) throw DeclarationContext.unsupported("Unmapped diagnostic " + original);
-        return (YangStatement) locate(parent, root).getSubElements().get(parent.getChildIndex(original));
+        return (YangStatement) locate(parent).getSubElements().get(parent.getChildIndex(original));
     }
 
-    public List<SchemaNode> getSchemaNodeChildren() { return module.getSchemaNodeChildren(); }
-    public List<Module> getModules() { return Collections.singletonList(module); }
+    public List<SchemaNode> getSchemaNodeChildren() { return Collections.unmodifiableList(roots); }
+    public List<Module> getModules() { return Collections.unmodifiableList(new ArrayList<>(byName.values())); }
     public List<Module> getImportOnlyModules() { return Collections.emptyList(); }
     public boolean isImportOnly(Module module) { return false; }
     public List<Module> getModule(String name) {
-        return module.getArgStr().equals(name) ? getModules() : Collections.emptyList();
+        return byName.containsKey(name) ? Collections.singletonList(byName.get(name)) : Collections.emptyList();
     }
     public List<Module> getModule(URI uri) {
-        return module.binding.getUri().equals(uri) ? getModules() : Collections.emptyList();
+        for (ModuleView module : byName.values()) {
+            if (module.binding.getUri().equals(uri)) return Collections.singletonList(module);
+        }
+        return Collections.emptyList();
     }
     public Optional<Module> getModule(String name, String revision) {
+        ModuleView module = byName.get(name);
+        if (module == null) return Optional.empty();
         if (revision != null && !revision.isEmpty() && !revision.equals(module.getModuleId().getRevision())) {
             return Optional.empty();
         }
@@ -75,7 +105,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
     }
     public Optional<Module> getModule(ModuleId id) { return getModule(id.getModuleName(), id.getRevision()); }
     public Optional<Module> getLatestModule(String name) {
-        return module.getArgStr().equals(name) ? Optional.of(module) : Optional.empty();
+        return Optional.ofNullable(byName.get(name));
     }
     public Optional<? extends SchemaNode> getSchemaNode(SchemaPath.Absolute path) {
         return Optional.ofNullable(path.getSchemaNode(this));
@@ -92,9 +122,13 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         return current;
     }
     public Map<String, List<YangElement>> getParseResult() {
-        List<YangElement> elements = new ArrayList<>();
-        for (Declaration item : file) elements.add(item.kind == null ? item.comment() : module);
-        return Collections.singletonMap(source, Collections.unmodifiableList(elements));
+        Map<String, List<YangElement>> result = new LinkedHashMap<>();
+        files.forEach((source, file) -> {
+            List<YangElement> elements = new ArrayList<>();
+            for (Declaration item : file) elements.add(item.isComment() ? item.comment() : byName.get(item.argument));
+            result.put(source, Collections.unmodifiableList(elements));
+        });
+        return Collections.unmodifiableMap(result);
     }
     public ValidatorResult validate() {
         ValidatorResultBuilder result = new ValidatorResultBuilder();
@@ -102,7 +136,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         return result.build();
     }
     public ValidatorResult getValidateResult() { return validate(); }
-    public List<List<Module>> resolvesImportOrder() { return Collections.singletonList(getModules()); }
+    public List<List<Module>> resolvesImportOrder() { return Collections.unmodifiableList(importOrder); }
     public YangSchema getYangSchema() { return null; }
     public void setYangSchema(YangSchema schema) { throw readOnly(); }
     public void setValidationOptions(LenientValidationOptions options) { throw readOnly(); }

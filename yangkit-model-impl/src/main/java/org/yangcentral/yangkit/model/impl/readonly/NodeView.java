@@ -19,7 +19,7 @@ abstract class NodeView extends EntityView implements DataDefinition {
     private final QName identifier;
 
     // QName exposes setPrefix. Shared path components must reject this mutation.
-    private static final class BoundName extends QName {
+    static final class BoundName extends QName {
         private final int hash;
         BoundName(ModuleView module, String name) {
             super(module.binding, name);
@@ -32,10 +32,12 @@ abstract class NodeView extends EntityView implements DataDefinition {
     NodeView(Declaration definition, StatementView owner, NodeView original) {
         super(definition, owner);
         this.original = original;
-        // M1 has exactly one namespace. A later cross-module binder must key by effective namespace.
-        identifier = original != null ? original.identifier : new BoundName(module(),
-                definition.kind == USES ? "uses:" + getArgStr() : getArgStr());
+        // Prefixes in the declaration are lexical. Data identifiers follow the mount.
+        identifier = owner.effectiveModule().bindName(definition);
     }
+
+    @Override
+    ModuleView module() { return original == null ? owner.module() : original.module(); }
 
     static NodeView[] bind(StatementView parent, NodeView[] originals) {
         List<NodeView> nodes = new ArrayList<>();
@@ -52,16 +54,16 @@ abstract class NodeView extends EntityView implements DataDefinition {
         // several independent uses visible together at the same parent.
         Set<String> names = new HashSet<>();
         for (NodeView node : nodes) {
-            if (node instanceof UsesView) {
-                for (NodeView mounted : ((UsesView) node).nodes) checkName(parent, names, mounted);
-            } else {
-                checkName(parent, names, node);
-            }
+            checkName(parent, names, node);
         }
         return nodes.toArray(new NodeView[0]);
     }
 
     private static void checkName(StatementView parent, Set<String> names, NodeView child) {
+        if (child instanceof UsesView) {
+            for (NodeView mounted : ((UsesView) child).nodes) checkName(parent, names, mounted);
+            return;
+        }
         if (!names.add(child.getArgStr())) {
             throw invalid("Duplicate node " + child.getArgStr() + " under " + parent.getArgStr()
                     + " at " + parent.getElementPosition());
@@ -72,7 +74,8 @@ abstract class NodeView extends EntityView implements DataDefinition {
         switch (d.kind) {
             case CONTAINER: return new ContainerView(d, parent, (ContainerView) original);
             case LEAF: return new LeafView(d, parent, original);
-            case USES: return new UsesView(d, parent);
+            case LIST: return new ListView(d, parent, (ListView) original);
+            case USES: return new UsesView(d, parent, (UsesView) original);
             default: throw new IllegalStateException("Unexpected " + d.kind);
         }
     }
@@ -100,8 +103,8 @@ abstract class NodeView extends EntityView implements DataDefinition {
     public SchemaTreeType getSchemaTreeType() { return SchemaTreeType.DATATREE; }
     public SchemaPath.Absolute getSchemaPath() {
         SchemaNodeContainer parent = getClosestAncestorNode();
-        if (parent instanceof ContainerView) {
-            return new AbsoluteSchemaPath(((ContainerView) parent).prefix, identifier);
+        if (parent instanceof CompositeView) {
+            return new AbsoluteSchemaPath(((CompositeView) parent).prefix, identifier);
         }
         AbsoluteSchemaPath root = new AbsoluteSchemaPath();
         root.addStep(identifier);
@@ -129,7 +132,13 @@ abstract class NodeView extends EntityView implements DataDefinition {
     public void setDeviated(boolean value) { throw readOnly(); }
     public void setParentSchemaNode(SchemaNodeContainer parent) { throw readOnly(); }
     public void setSchemaTreeType(SchemaTreeType type) { throw readOnly(); }
-    public When getWhen() { return null; }
+    public When getWhen() { return (When) field(WHEN); }
+    @Override
+    void appendMetadata(List<YangStatement> result) {
+        When when = getWhen();
+        if (when != null) result.add(when);
+        super.appendMetadata(result);
+    }
     public void setWhen(When when) { throw readOnly(); }
     public ValidatorResult validateWhen() { return validate(); }
     public List<IfFeature> getIfFeatures() { return Collections.emptyList(); }
@@ -144,13 +153,19 @@ final class UsesView extends NodeView implements Uses, Branch {
     final NodeView[] nodes;
     private final GroupingView grouping;
 
-    UsesView(Declaration d, StatementView owner) {
-        super(d, owner, null);
+    UsesView(Declaration d, StatementView owner, UsesView original) {
+        super(d, owner, original);
         String name = getArgStr();
-        grouping = module().groups.get(name.substring(name.indexOf(':') + 1));
+        // A direct expansion root has no lexical parent. Legacy reverse references
+        // include the source uses and lexical descendants, not these virtual roots.
+        boolean lexical = getParentStatement() != null;
+        ModuleView target = module().resolve(name, lexical ? this : null);
+        grouping = target.groups.get(name.substring(name.indexOf(':') + 1));
         if (grouping == null) throw invalid("Missing grouping " + name);
-        grouping.recordUse(this);
-        nodes = bind(this, grouping.nodes);
+        grouping.bind();
+        if (lexical) grouping.recordUse(this);
+        // A use inside a grouping declaration is an edge, not a second expanded tree.
+        nodes = scope() == null ? bind(this, grouping.nodes) : new NodeView[0];
     }
 
     public SchemaPath.Absolute getSchemaPath() { throw new IllegalArgumentException("no schema path"); }
@@ -197,12 +212,12 @@ abstract class DataView extends NodeView implements DataNode {
     }
 }
 
-final class ContainerView extends DataView implements Container, Branch, Definitions, NoActions {
+abstract class CompositeView extends DataView implements ContainerDataNode, Branch, Definitions, NoActions {
     private final NodeView[] nodes;
     final SchemaPath.Absolute prefix;
     private final SchemaNode mandatoryDescendant;
 
-    ContainerView(Declaration d, StatementView owner, ContainerView original) {
+    CompositeView(Declaration d, StatementView owner, CompositeView original) {
         super(d, owner, original);
         prefix = getSchemaPath();
         nodes = bind(this, original == null ? null : original.nodes);
@@ -217,11 +232,15 @@ final class ContainerView extends DataView implements Container, Branch, Definit
         return scope() == null ? Collections.unmodifiableList(Arrays.asList(nodes)) : Collections.emptyList();
     }
     public List<DataDefinition> getDataDefChildren() { return Collections.unmodifiableList(Arrays.asList(nodes)); }
+    public List<MountPoint> getMountPoints() { return Collections.emptyList(); }
+}
+
+final class ContainerView extends CompositeView implements Container {
+    ContainerView(Declaration d, StatementView owner, ContainerView original) { super(d, owner, original); }
     public Presence getPresence() { return (Presence) field(PRESENCE); }
     public boolean isPresence() { return declaration.find(PRESENCE) != null; }
     public void setPresence(Presence presence) { throw readOnly(); }
     public boolean isMandatory() { return !isPresence() && super.isMandatory(); }
-    public List<MountPoint> getMountPoints() { return Collections.emptyList(); }
     public List<YangStatement> getEffectiveSubStatements() {
         List<YangStatement> result = new ArrayList<>();
         if (isPresence()) result.add(getPresence());
@@ -246,7 +265,10 @@ final class LeafView extends DataView implements Leaf {
     public boolean hasDefault() { return declaration.find(DEFAULT) != null; }
     public Mandatory getMandatory() { return (Mandatory) field(MANDATORY); }
     public boolean isMandatory() { return mandatory; }
-    public boolean isKey() { return false; }
+    public boolean isKey() {
+        SchemaNodeContainer parent = getClosestAncestorNode();
+        return parent instanceof ListView && ((ListView) parent).isKey(this);
+    }
     public void setKey(boolean value) { throw readOnly(); }
     public void setDefault(Default value) { throw readOnly(); }
     public void setMandatory(Mandatory value) { throw readOnly(); }

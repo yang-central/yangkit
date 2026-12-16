@@ -1,5 +1,6 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
+import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.model.api.schema.ModuleId;
 import org.yangcentral.yangkit.model.api.stmt.*;
@@ -17,7 +18,12 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     final org.yangcentral.yangkit.common.api.Namespace binding;
     final Map<String, GroupingView> groups;
     private final String sourceText;
-    private final NodeView[] nodes;
+    final Map<String, Extension> extensions = new LinkedHashMap<>();
+    private final Map<String, ImportView> imports = new LinkedHashMap<>();
+    private final List<Module> dependencies = new ArrayList<>();
+    private final List<Module> dependents = new ArrayList<>();
+    private NodeView[] nodes;
+    private Map<Declaration, QName> names = new IdentityHashMap<>();
 
     ModuleView(CompiledSchema schema, Declaration d, String sourceText) {
         super(d, null);
@@ -27,16 +33,66 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
                 URI.create(d.find(NAMESPACE).argument), d.find(PREFIX).argument);
         Map<String, GroupingView> declarations = new LinkedHashMap<>();
         for (Declaration child : d.children) {
+            if (child.kind == EXTENSION) extensions.put(child.argument, new ExtensionView(child, this));
+            if (child.kind == IMPORT) {
+                ImportView link = new ImportView(child, this);
+                imports.put(link.getPrefix().getArgStr(), link);
+            }
             if (child.kind == GROUPING) declarations.put(child.argument, new GroupingView(child, this));
         }
         groups = Collections.unmodifiableMap(declarations);
+    }
+
+    void link() {
+        for (ImportView link : imports.values()) {
+            ModuleView target = (ModuleView) link.getImport().orElseThrow(() ->
+                    DeclarationContext.invalid("Missing import " + link.getArgStr()));
+            dependencies.add(target);
+            target.dependents.add(this);
+        }
+    }
+
+    ModuleView resolve(String name, YangStatement reference) {
+        int colon = name.indexOf(':');
+        if (colon < 0 || isSelfPrefix(name.substring(0, colon))) return this;
+        ImportView link = imports.get(name.substring(0, colon));
+        if (link == null) throw DeclarationContext.invalid("Unresolved prefix in " + name);
+        if (reference != null) link.record(reference);
+        return (ModuleView) link.getImport().get();
+    }
+
+    void bind() {
+        for (GroupingView group : groups.values()) group.bind();
         nodes = NodeView.bind(this, null);
+        checkExtensions(this);
+        names = null;
+    }
+
+    QName bindName(Declaration d) {
+        return names.computeIfAbsent(d, item -> new NodeView.BoundName(this,
+                item.kind == USES ? "uses:" + item.argument : item.argument));
+    }
+
+    private void checkExtensions(StatementView parent) {
+        for (Declaration d : parent.declaration.children) {
+            if (d.isComment()) continue;
+            StatementView view = parent.child(d);
+            if (d.extensionKeyword != null) {
+                resolve(d.extensionKeyword, view);
+                ((UnknownView) view).getExtension();
+            }
+            checkExtensions(view);
+        }
     }
 
     @Override
     ModuleView module() { return this; }
     @Override
+    ModuleView effectiveModule() { return this; }
+    @Override
     StatementView child(Declaration d) {
+        if (d.kind == IMPORT) return imports.get(d.find(PREFIX).argument);
+        if (d.kind == EXTENSION) return (StatementView) extensions.get(d.argument);
         if (d.kind == GROUPING) return groups.get(d.argument);
         return d.isNode() ? NodeView.lookup(nodes, d) : super.child(d);
     }
@@ -65,9 +121,14 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     }
     public Optional<String> getCurRevisionDate() { return getCurRevision().map(Revision::getArgStr); }
     public ModuleId getModuleId() { return new ModuleId(getArgStr(), getCurRevisionDate().orElse("")); }
-    public Map<String, ModuleId> getPrefixes() { return Collections.singletonMap(getSelfPrefix(), getModuleId()); }
+    public Map<String, ModuleId> getPrefixes() {
+        Map<String, ModuleId> result = new LinkedHashMap<>();
+        result.put(getSelfPrefix(), getModuleId());
+        imports.forEach((prefix, link) -> result.put(prefix, link.getImport().get().getModuleId()));
+        return Collections.unmodifiableMap(result);
+    }
     public Optional<ModuleId> findModuleByPrefix(String prefix) {
-        return isSelfPrefix(prefix) ? Optional.of(getModuleId()) : Optional.empty();
+        return Optional.ofNullable(getPrefixes().get(prefix));
     }
 
     public List<YangStatement> getEffectiveMetaStatements() {
@@ -83,21 +144,24 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
         return Collections.unmodifiableList(result);
     }
     public List<YangStatement> getEffectiveDefinitionStatement() {
-        List<YangStatement> result = new ArrayList<>(getGroupings());
+        List<YangStatement> result = new ArrayList<>(getExtensions());
+        result.addAll(getGroupings());
         result.addAll(getEffectiveSchemaNodeChildren());
         return Collections.unmodifiableList(result);
     }
     public List<YangStatement> getEffectiveSubStatements() {
         List<YangStatement> result = new ArrayList<>(getEffectiveMetaStatements());
+        result.addAll(getEffectiveLinkageStatement());
         result.addAll(getEffectiveDefinitionStatement());
+        result.addAll(getUnknowns());
         return Collections.unmodifiableList(result);
     }
-    public List<YangStatement> getEffectiveLinkageStatement() { return Collections.emptyList(); }
+    public List<YangStatement> getEffectiveLinkageStatement() { return Collections.unmodifiableList(getImports()); }
     public List<Include> getIncludes() { return Collections.emptyList(); }
-    public List<Import> getImports() { return Collections.emptyList(); }
-    public Import getImportByPrefix(String prefix) { return null; }
-    public List<Extension> getExtensions() { return Collections.emptyList(); }
-    public Extension getExtension(String name) { return null; }
+    public List<Import> getImports() { return Collections.unmodifiableList(new ArrayList<>(imports.values())); }
+    public Import getImportByPrefix(String prefix) { return imports.get(prefix); }
+    public List<Extension> getExtensions() { return Collections.unmodifiableList(new ArrayList<>(extensions.values())); }
+    public Extension getExtension(String name) { return extensions.get(name); }
     public List<Feature> getFeatures() { return Collections.emptyList(); }
     public Feature getFeature(String name) { return null; }
     public List<Identity> getIdentities() { return Collections.emptyList(); }
@@ -106,8 +170,8 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     public List<Rpc> getRpcs() { return Collections.emptyList(); }
     public Rpc getRpc(String name) { return null; }
     public List<Deviation> getDeviations() { return Collections.emptyList(); }
-    public List<Module> getDependentBys() { return Collections.emptyList(); }
-    public List<Module> getDependencies() { return Collections.emptyList(); }
+    public List<Module> getDependentBys() { return Collections.unmodifiableList(dependents); }
+    public List<Module> getDependencies() { return Collections.unmodifiableList(dependencies); }
     public List<YangStructure> getStructures() { return Collections.emptyList(); }
     public YangStructure getStructure(String name) { return null; }
     public List<AugmentStructure> getAugmentStructures() { return Collections.emptyList(); }
@@ -120,12 +184,20 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
 }
 
 final class GroupingView extends EntityView implements Grouping, Definitions, NoActions {
-    final NodeView[] nodes;
+    NodeView[] nodes;
+    private boolean binding;
     private final List<YangStatement> users = new ArrayList<>();
 
     GroupingView(Declaration d, ModuleView owner) {
         super(d, owner);
+    }
+
+    void bind() {
+        if (nodes != null) return;
+        if (binding) throw DeclarationContext.invalid("Recursive grouping " + getArgStr() + " at " + getElementPosition());
+        binding = true;
         nodes = NodeView.bind(this, null);
+        binding = false;
     }
 
     @Override

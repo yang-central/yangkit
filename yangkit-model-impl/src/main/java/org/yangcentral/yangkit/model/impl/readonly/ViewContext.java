@@ -18,7 +18,7 @@ final class ViewContext extends YangContext {
     ViewContext(StatementView view) {
         super(view.module().schema, view.module());
         super.setSelf(view);
-        super.setNamespace(view.module().binding);
+        super.setNamespace(view.effectiveModule().binding);
         super.setCurGrouping(view instanceof GroupingView ? null : view.scope());
     }
 
@@ -44,7 +44,10 @@ final class ViewContext extends YangContext {
         return Collections.unmodifiableMap(result);
     }
     public Map<String, Typedef> getTypedefIdentifierCache() { return Collections.emptyMap(); }
-    public Map<String, Extension> getExtensionCache() { return Collections.emptyMap(); }
+    public Map<String, Extension> getExtensionCache() {
+        return getSelf() instanceof ModuleView ? Collections.unmodifiableMap(((ModuleView) getSelf()).extensions)
+                : Collections.emptyMap();
+    }
     public Map<String, Feature> getFeatureCache() { return Collections.emptyMap(); }
     public Map<String, Identity> getIdentityCache() { return Collections.emptyMap(); }
 }

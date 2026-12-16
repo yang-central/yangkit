@@ -2,6 +2,7 @@ package org.yangcentral.yangkit.model.impl.readonly;
 
 import org.yangcentral.yangkit.base.*;
 import org.yangcentral.yangkit.model.api.stmt.*;
+import org.yangcentral.yangkit.model.impl.stmt.DefaultYangUnknown;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -17,13 +18,21 @@ final class Declaration {
     final Position position;
     final List<Declaration> children;
     final boolean blockComment;
+    final String extensionKeyword;
+    final boolean hasExtensions;
+    final EnumValues.Table enumValues;
 
     private Declaration(YangBuiltinKeyword kind, String argument, Position position,
-                        List<Declaration> children, boolean blockComment) {
+                        List<Declaration> children, boolean blockComment, String extensionKeyword) {
+        this.extensionKeyword = extensionKeyword;
+        boolean extensions = false;
+        for (Declaration child : children) extensions |= child.extensionKeyword != null;
+        hasExtensions = extensions;
         this.kind = kind;
         this.argument = argument;
         this.position = position;
         this.children = children;
+        enumValues = kind == TYPE && "enumeration".equals(argument) ? new EnumValues.Table(this) : null;
         this.blockComment = blockComment;
     }
 
@@ -34,15 +43,35 @@ final class Declaration {
     static final Declaration CONFIG_TRUE = implicit(CONFIG, "true");
     static final Declaration CONFIG_FALSE = implicit(CONFIG, "false");
 
-    private static Declaration implicit(YangBuiltinKeyword kind, String value) {
-        return new Declaration(kind, value, null, Collections.emptyList(), false);
+    static final Declaration MIN_ZERO = implicit(MINELEMENTS, "0");
+    static final Declaration MAX_UNBOUNDED = implicit(MAXELEMENTS, "unbounded");
+    static final Declaration SYSTEM = implicit(ORDEREDBY, "system");
+    static final Declaration YIN_FALSE = implicit(YINELEMENT, "false");
+
+    static Declaration implicit(YangBuiltinKeyword kind, String value) {
+        return new Declaration(kind, value, null, Collections.emptyList(), false, null);
     }
 
-    static Declaration capture(YangElement element, boolean inGrouping) {
+    static Declaration capture(YangElement element) {
         if (element instanceof YangComment) {
             YangComment comment = (YangComment) element;
             return new Declaration(null, comment.getComment(), comment.getElementPosition(),
-                    Collections.emptyList(), comment.isMultiComment());
+                    Collections.emptyList(), comment.isMultiComment(), null);
+        }
+        if (element instanceof YangUnknown) {
+            if (element.getClass() != DefaultYangUnknown.class) {
+                throw unsupported("Custom extension handler at " + element.getElementPosition());
+            }
+            YangUnknown unknown = (YangUnknown) element;
+            List<Declaration> children = new ArrayList<>();
+            for (YangElement child : unknown.getSubElements()) {
+                if (!(child instanceof YangUnknown || child instanceof YangComment)) {
+                    throw unsupported("Built-in inside extension at " + child.getElementPosition());
+                }
+                children.add(capture(child));
+            }
+            return new Declaration(null, unknown.getArgStr(), unknown.getElementPosition(),
+                    Collections.unmodifiableList(children), false, unknown.getKeyword());
         }
         if (!(element instanceof YangBuiltinStatement)) {
             throw unsupported("Extension at " + element.getElementPosition());
@@ -53,26 +82,31 @@ final class Declaration {
         if (keyword == null) {
             throw unsupported("Unknown keyword at " + element.getElementPosition());
         }
+        if (arg == null) throw invalid("Missing argument for " + keyword.getKeyword() + " at " + element.getElementPosition());
         switch (keyword) {
             case GROUPING:
                 if (!(statement.getParentStatement() instanceof MainModule)) {
                     throw unsupported("Local grouping " + arg);
                 }
                 break;
-            case USES:
-                if (inGrouping) {
-                    throw unsupported("Nested uses " + arg);
+            case USES: case LIST: case KEY: case UNIQUE: case ORDEREDBY: case MINELEMENTS: case MAXELEMENTS:
+            case ENUM: case VALUE: case IMPORT: case REVISIONDATE: case EXTENSION: case ARGUMENT:
+                break;
+            case WHEN:
+                if (!(statement.getParentStatement() instanceof Leaf) || !SiblingWhen.supports(arg)) {
+                    throw unsupported("Only leaf when with sibling equality at " + element.getElementPosition());
                 }
                 break;
             case TYPE:
-                if (!"string".equals(arg) && !"boolean".equals(arg)) {
+                if (!"string".equals(arg) && !"boolean".equals(arg)
+                        && !"enumeration".equals(arg) && !"uint32".equals(arg)) {
                     throw unsupported("Type " + arg + " at " + element.getElementPosition());
                 }
                 break;
             case MODULE: case NAMESPACE: case PREFIX: case YANGVERSION: case REVISION:
             case CONTAINER: case LEAF: case DESCRIPTION: case REFERENCE: case STATUS:
                 break;
-            case MANDATORY: case CONFIG:
+            case MANDATORY: case CONFIG: case YINELEMENT:
                 requireBoolean(arg, element.getElementPosition());
                 break;
             case DEFAULT: case PRESENCE: case UNITS:
@@ -83,12 +117,15 @@ final class Declaration {
         }
         List<Declaration> children = new ArrayList<>();
         for (YangElement child : statement.getSubElements()) {
-            children.add(capture(child, inGrouping || keyword == GROUPING));
+            children.add(capture(child));
         }
         Declaration result = new Declaration(keyword, arg, element.getElementPosition(),
-                Collections.unmodifiableList(children), false);
+                Collections.unmodifiableList(children), false, null);
         if (keyword == MODULE && (result.find(NAMESPACE) == null || result.find(PREFIX) == null)) {
             throw invalid("Missing namespace or prefix at " + result.position);
+        }
+        if (keyword == TYPE && result.find(ENUM) != null && result.enumValues == null) {
+            throw invalid("enum on non-enumeration type at " + result.position);
         }
         if (keyword == LEAF) result.checkLeaf();
         return result;
@@ -110,6 +147,10 @@ final class Declaration {
             throw invalid("Mandatory leaf cannot have a default at " + position);
         }
         if ("boolean".equals(type.argument)) requireBoolean(value.argument, value.position);
+        if ("uint32".equals(type.argument)) Metadata.uint32(value);
+        if ("enumeration".equals(type.argument) && !type.enumValues.numbers.containsKey(value.argument)) {
+            throw invalid("Unknown enum default at " + value.position);
+        }
     }
 
     Declaration find(YangBuiltinKeyword keyword) {
@@ -120,8 +161,10 @@ final class Declaration {
         return null;
     }
 
+    boolean isComment() { return kind == null && extensionKeyword == null; }
+
     boolean isNode() {
-        return kind == CONTAINER || kind == LEAF || kind == USES;
+        return kind == CONTAINER || kind == LIST || kind == LEAF || kind == USES;
     }
 
     YangComment comment() {

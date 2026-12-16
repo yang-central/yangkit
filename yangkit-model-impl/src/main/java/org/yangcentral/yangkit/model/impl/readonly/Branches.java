@@ -10,7 +10,7 @@ import java.util.List;
 
 import static org.yangcentral.yangkit.model.impl.readonly.StatementView.readOnly;
 
-/** For the M1 subset the only transparent tree edge is uses. */
+/** For this subset the only transparent tree edge is uses. */
 interface Branch extends SchemaNodeContainer {
     @Override
     default SchemaNode getSchemaNodeChild(QName name) {
@@ -52,7 +52,7 @@ interface Branch extends SchemaNodeContainer {
     }
     default SchemaNode getMandatoryDescendant() {
         for (DataNode node : getDataNodeChildren()) {
-            if (node instanceof Leaf && node.isMandatory()) return node;
+            if ((node instanceof Leaf || node instanceof YangList) && node.isMandatory()) return node;
             if (node instanceof Container && !((Container) node).isPresence()) {
                 SchemaNode nested = ((Container) node).getMandatoryDescendant();
                 if (nested != null) return nested;

@@ -5,6 +5,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.yangcentral.yangkit.base.YangBuiltinKeyword;
 import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.model.api.restriction.YangString;
+import org.yangcentral.yangkit.model.api.restriction.Enumeration;
+import org.yangcentral.yangkit.model.api.stmt.type.YangEnum;
 import org.yangcentral.yangkit.model.api.schema.SchemaCompilationException;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.*;
@@ -37,15 +39,31 @@ class ReadOnlySchemaTest {
                 (HEADER + body + "}").getBytes(StandardCharsets.UTF_8)), SOURCE);
     }
 
-    private static List<String> snapshot(SchemaNodeContainer parent) {
+    static List<String> snapshot(SchemaNodeContainer parent) {
         List<String> lines = new ArrayList<>();
         for (DataNode node : parent.getDataNodeChildren()) {
             StringBuilder line = new StringBuilder().append(node.getSchemaPath()).append(" ")
                     .append(node.getJsonIdentifier()).append(" config=").append(node.isConfig())
                     .append(" mandatory=").append(node.isMandatory()).append(" default=").append(node.hasDefault());
+            line.append(" module=").append(node.getContext().getCurModule().getArgStr());
+            if (node instanceof YangList) {
+                YangList list = (YangList) node;
+                if (list.getKey() != null) {
+                    for (Leaf key : list.getKey().getkeyNodes()) line.append(" key=").append(key.getSchemaPath());
+                }
+                for (Unique unique : list.getUniques()) {
+                    for (Leaf key : unique.getUniqueNodes()) line.append(" unique=").append(key.getSchemaPath());
+                }
+            }
             if (node instanceof Leaf) {
                 Leaf leaf = (Leaf) node;
-                line.append(" type=").append(leaf.getType().getArgStr());
+                line.append(" key=").append(leaf.isKey()).append(" type=").append(leaf.getType().getArgStr());
+                if (leaf.getType().getRestriction() instanceof Enumeration) {
+                    Enumeration values = (Enumeration) leaf.getType().getRestriction();
+                    for (YangEnum member : values.getEffectiveEnums()) {
+                        line.append(" enum=").append(member.getArgStr()).append("=").append(values.getEnumActualValue(member.getArgStr()));
+                    }
+                }
                 if (leaf.getDefault() != null) line.append(" value=").append(leaf.getDefault().getValue());
                 if (leaf.getDescription() != null) line.append(" description=").append(leaf.getDescription().getArgStr());
             }
@@ -53,10 +71,19 @@ class ReadOnlySchemaTest {
                 line.append(" ").append(statement.getYangKeyword().getLocalName())
                         .append("=").append(statement.getArgStr());
             }
+            appendExtensions(line, node);
             lines.add(line.toString());
-            if (node instanceof Container) lines.addAll(snapshot((Container) node));
+            if (node instanceof SchemaNodeContainer) lines.addAll(snapshot((SchemaNodeContainer) node));
         }
         return lines;
+    }
+
+    private static void appendExtensions(StringBuilder line, YangStatement statement) {
+        for (YangUnknown extension : statement.getUnknowns()) {
+            line.append(" {").append(extension.getYangKeyword().getNamespace()).append("}")
+                    .append(extension.getKeyword()).append("=").append(extension.getArgStr());
+            appendExtensions(line, extension);
+        }
     }
 
     private static Leaf url(YangSchemaContext schema, String site) {
@@ -182,9 +209,9 @@ class ReadOnlySchemaTest {
 
     @Test
     void unsupportedInputsAreDistinctFromInvalidModels() {
-        for (String body : new String[]{"list entries {key id;leaf id {type string;}}",
+        for (String body : new String[]{"leaf-list entries {type string;}",
                 ADAPTER + "container a {uses adapter {refine request/url {mandatory true;}}}",
-                ADAPTER + "grouping more { uses adapter; }", "leaf id { type int32; }",
+                "leaf x {type string; when 'true()';}", "leaf id { type int32; }",
                 "leaf id {type string {length '1..5';}}", "container c {must 'true()';}"}) {
             assertEquals(UNSUPPORTED, assertThrows(SchemaCompilationException.class,
                     () -> compile(body)).getReason(), body);

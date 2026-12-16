@@ -14,7 +14,7 @@ import java.util.Objects;
 import static org.yangcentral.yangkit.base.YangBuiltinKeyword.*;
 
 /** Metadata wrappers are short-lived. Only schema nodes and groupings have stable identity. */
-abstract class StatementView implements YangBuiltinStatement {
+abstract class StatementView implements YangStatement {
     final Declaration declaration;
     final StatementView owner;
 
@@ -28,12 +28,13 @@ abstract class StatementView implements YangBuiltinStatement {
     }
 
     ModuleView module() { return owner.module(); }
+    ModuleView effectiveModule() { return owner.effectiveModule(); }
     GroupingView scope() { return owner == null ? null : owner.scope(); }
     public YangContext getContext() { return new ViewContext(this); }
     public QName getYangKeyword() { return declaration.kind.getQName(); }
     @Override
     public String toString() {
-        return declaration.kind.getKeyword() + (getArgStr() == null ? "" : " " + getArgStr());
+        return (declaration.kind == null ? declaration.extensionKeyword : declaration.kind.getKeyword()) + (getArgStr() == null ? "" : " " + getArgStr());
     }
     public String getArgStr() { return declaration.argument; }
     public Position getElementPosition() {
@@ -47,7 +48,7 @@ abstract class StatementView implements YangBuiltinStatement {
     }
 
     StatementView child(Declaration child) {
-        return Metadata.create(child, this);
+        return child.extensionKeyword != null ? new UnknownView(child, this) : Metadata.create(child, this);
     }
 
     final StatementView field(YangBuiltinKeyword keyword) {
@@ -63,7 +64,7 @@ abstract class StatementView implements YangBuiltinStatement {
     public List<YangElement> getSubElements() {
         List<YangElement> result = new ArrayList<>();
         for (Declaration item : declaration.children) {
-            if (item.kind == null) {
+            if (item.isComment()) {
                 if (clonedBy() == null) result.add(item.comment());
             } else {
                 result.add(child(item));
@@ -75,7 +76,13 @@ abstract class StatementView implements YangBuiltinStatement {
     public List<YangStatement> getSubStatement(QName keyword) {
         List<YangStatement> result = new ArrayList<>();
         for (Declaration item : declaration.children) {
-            if (item.kind != null && item.kind.getQName().equals(keyword)) result.add(child(item));
+            if (item.isComment()) continue;
+            if (item.kind != null) {
+                if (item.kind.getQName().equals(keyword)) result.add(child(item));
+            } else {
+                StatementView view = child(item);
+                if (view.getYangKeyword().equals(keyword)) result.add(view);
+            }
         }
         return Collections.unmodifiableList(result);
     }
@@ -94,15 +101,29 @@ abstract class StatementView implements YangBuiltinStatement {
         int index = 0;
         for (Declaration item : declaration.children) {
             if (item == view.declaration) return index;
-            if (item.kind != null || clonedBy() == null) index++;
+            if (!item.isComment() || clonedBy() == null) index++;
         }
         return -1;
     }
 
-    public List<YangStatement> getEffectiveSubStatements() { return Collections.emptyList(); }
-    public List<YangUnknown> getUnknowns() { return Collections.emptyList(); }
-    public List<YangUnknown> getUnknowns(QName keyword) { return Collections.emptyList(); }
-    public YangUnknown getUnknown(QName keyword, String arg) { return null; }
+    public List<YangStatement> getEffectiveSubStatements() { return Collections.unmodifiableList(getUnknowns()); }
+    public List<YangUnknown> getUnknowns() { return getUnknowns(null); }
+    public List<YangUnknown> getUnknowns(QName keyword) {
+        if (!declaration.hasExtensions) return Collections.emptyList();
+        List<YangUnknown> result = new ArrayList<>();
+        for (Declaration d : declaration.children) {
+            if (d.extensionKeyword == null) continue;
+            YangUnknown unknown = new UnknownView(d, this);
+            if (keyword == null || keyword.equals(unknown.getYangKeyword())) result.add(unknown);
+        }
+        return Collections.unmodifiableList(result);
+    }
+    public YangUnknown getUnknown(QName keyword, String arg) {
+        for (YangUnknown unknown : getUnknowns(keyword)) {
+            if (arg == null || Objects.equals(unknown.getArgStr(), arg)) return unknown;
+        }
+        return null;
+    }
     public boolean changed() { return false; }
     public boolean isErrorStatement() { return false; }
     @SuppressWarnings("unchecked")
@@ -148,5 +169,6 @@ abstract class EntityView extends DescribedView implements Entity {
         if (getDescription() != null) result.add(getDescription());
         if (getReference() != null) result.add(getReference());
         result.add(effective(Declaration.CURRENT));
+        result.addAll(getUnknowns());
     }
 }

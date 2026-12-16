@@ -1,14 +1,18 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
-import org.yangcentral.yangkit.base.YangElement;
+import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.model.api.schema.SchemaCompilationException;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.MainModule;
+import org.yangcentral.yangkit.model.api.stmt.Module;
 import org.yangcentral.yangkit.model.impl.schema.YangSchemaContextImpl;
+import org.yangcentral.yangkit.register.YangStatementRegister;
 
-import java.util.List;
+import java.net.URI;
+import java.util.*;
 
+import static org.yangcentral.yangkit.base.YangBuiltinKeyword.*;
 import static org.yangcentral.yangkit.model.api.schema.SchemaCompilationException.Reason.*;
 
 /**
@@ -33,18 +37,61 @@ public final class DeclarationContext extends YangSchemaContextImpl {
         if (getModules().isEmpty()) {
             throw invalid("Expected a module");
         }
-        if (getParseResult().size() != 1 || getModules().size() != 1 || !getImportOnlyModules().isEmpty()
-                || !(getModules().get(0) instanceof MainModule)) {
-            throw unsupported("Read-only compilation currently supports one main module");
+        if (getParseResult().size() != getModules().size() || !getImportOnlyModules().isEmpty()) {
+            throw unsupported("Expected one distinct main module per source");
         }
-        MainModule module = (MainModule) getModules().get(0);
-        String source = getParseResult().keySet().iterator().next();
-        List<YangElement> file = getParseResult().get(source);
-        Declaration definition = Declaration.capture(module, false);
+        Map<MainModule, Declaration> definitions = new LinkedHashMap<>();
+        Map<String, URI> namespaces = new HashMap<>();
+        for (Module module : getModules()) {
+            if (!(module instanceof MainModule) || namespaces.containsKey(module.getArgStr())) {
+                throw unsupported("Expected one revision per main module");
+            }
+            Declaration definition = Declaration.capture(module);
+            URI namespace;
+            try {
+                namespace = URI.create(definition.find(NAMESPACE).argument);
+            } catch (IllegalArgumentException e) {
+                throw invalid("Invalid module namespace at " + definition.position);
+            }
+            if (namespaces.containsValue(namespace)) {
+                throw invalid("Duplicate module namespace at " + definition.position);
+            }
+            namespaces.put(module.getArgStr(), namespace);
+            definitions.put((MainModule) module, definition);
+        }
+        // The legacy grammar phase can replace a generic unknown with a registered
+        // implementation. Reject it before any implementation-specific callbacks run.
+        for (Declaration definition : definitions.values()) {
+            Map<String, URI> prefixes = new HashMap<>();
+            prefixes.put(definition.find(PREFIX).argument, namespaces.get(definition.argument));
+            for (Declaration child : definition.children) {
+                if (child.kind != IMPORT) continue;
+                Declaration prefix = child.find(PREFIX);
+                URI namespace = namespaces.get(child.argument);
+                if (prefix == null || namespace == null || prefixes.put(prefix.argument, namespace) != null) {
+                    throw invalid("Unresolved import or duplicate prefix at " + child.position);
+                }
+            }
+            checkHandlers(definition, prefixes);
+        }
         ValidatorResult result = super.validate();
         if (!result.isOk()) {
             throw invalid(result.toString());
         }
-        return new CompiledSchema(definition, module, source, file, result);
+        return new CompiledSchema(definitions, getParseResult(), result);
+    }
+
+    private static void checkHandlers(Declaration d, Map<String, URI> prefixes) {
+        if (d.extensionKeyword != null) {
+            String keyword = d.extensionKeyword;
+            int colon = keyword.indexOf(':');
+            URI namespace = colon < 0 ? null : prefixes.get(keyword.substring(0, colon));
+            if (namespace == null) throw invalid("Unresolved extension " + keyword + " at " + d.position);
+            QName name = new QName(namespace, keyword.substring(colon + 1));
+            if (YangStatementRegister.getInstance().getStatementParserPolicy(name) != null) {
+                throw unsupported("Custom extension handler for " + keyword + " at " + d.position);
+            }
+        }
+        for (Declaration child : d.children) checkHandlers(child, prefixes);
     }
 }
