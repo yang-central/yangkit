@@ -25,13 +25,12 @@ import org.yangcentral.yangkit.common.api.validate.ValidatorResultBuilder;
 import org.yangcentral.yangkit.data.api.model.*;
 import org.yangcentral.yangkit.data.impl.model.ContainerDataImpl;
 import org.yangcentral.yangkit.model.api.stmt.Container;
-import org.yangcentral.yangkit.model.api.stmt.DataDefinition;
+import org.yangcentral.yangkit.model.api.stmt.DataNode;
 import org.yangcentral.yangkit.model.api.stmt.Leaf;
 import org.yangcentral.yangkit.model.api.stmt.LeafList;
 import org.yangcentral.yangkit.model.api.stmt.SchemaNode;
 
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -118,7 +117,7 @@ public class SidContainerDataCborCodec extends YangDataCborCodec<Container, Cont
                     LeafDataCborCodec leafCodec = new LeafDataCborCodec(leaf);
                     LeafData<?> decodedLeaf = leafCodec.buildData(fieldValue, validatorResultBuilder);
                     if (decodedLeaf != null) {
-                        containerData.addChild(decodedLeaf);
+                        containerData.addDataChild(decodedLeaf);
                     }
                 } else if (childSchema instanceof LeafList) {
                     LeafList leafList = (LeafList) childSchema;
@@ -126,7 +125,7 @@ public class SidContainerDataCborCodec extends YangDataCborCodec<Container, Cont
                     if (fieldValue.isArray()) {
                         for (JsonNode el : fieldValue) {
                             LeafListData<?> lld = llc.buildData(el, validatorResultBuilder);
-                            if (lld != null) containerData.addChild(lld);
+                            if (lld != null) containerData.addDataChild(lld);
                         }
                     }
                 } else if (childSchema instanceof Container) {
@@ -136,7 +135,7 @@ public class SidContainerDataCborCodec extends YangDataCborCodec<Container, Cont
                     ContainerData childContainerData = 
                         childCodec.deserialize(CborCodecUtil.CBOR_MAPPER.writeValueAsBytes(fieldValue), 
                                              validatorResultBuilder);
-                    containerData.addChild(childContainerData);
+                    containerData.addDataChild(childContainerData);
                 }
                 // Add more types as needed
             } catch (Exception e) {
@@ -175,17 +174,8 @@ public class SidContainerDataCborCodec extends YangDataCborCodec<Container, Cont
      * @return the schema node, or null if not found
      */
     private SchemaNode findChildSchema(String localName) {
-        // Search through the container's data definition children
-        List<DataDefinition> children = getSchemaNode().getDataDefChildren();
-        if (children != null) {
-            for (DataDefinition child : children) {
-                if (child instanceof SchemaNode) {
-                    SchemaNode schemaNode = (SchemaNode) child;
-                    if (localName.equals(schemaNode.getIdentifier().getLocalName())) {
-                        return schemaNode;
-                    }
-                }
-            }
+        for (DataNode child : getSchemaNode().getDataNodeChildren()) {
+            if (child.isActive() && localName.equals(child.getIdentifier().getLocalName())) return child;
         }
         return null;
     }

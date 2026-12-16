@@ -101,7 +101,7 @@ public class RpcDataCborCodec extends YangDataCborCodec<Rpc, RpcData> {
                 .getYangData(inputSchema, null);
         if (inputData == null) return null;
         inputData.setQName(inputSchema.getIdentifier());
-        deserializeChildren(inputData, inputSchema.getDataDefChildren(), jsonNode,
+        deserializeChildren(inputData, inputSchema.getDataNodeChildren(), jsonNode,
                 validatorResultBuilder);
         return inputData;
     }
@@ -114,13 +114,13 @@ public class RpcDataCborCodec extends YangDataCborCodec<Rpc, RpcData> {
                 .getYangData(outputSchema, null);
         if (outputData == null) return null;
         outputData.setQName(outputSchema.getIdentifier());
-        deserializeChildren(outputData, outputSchema.getDataDefChildren(), jsonNode,
+        deserializeChildren(outputData, outputSchema.getDataNodeChildren(), jsonNode,
                 validatorResultBuilder);
         return outputData;
     }
 
     private void deserializeChildren(YangData<?> parent,
-                                     List<DataDefinition> schemaDefs,
+                                     List<DataNode> schemaDefs,
                                      JsonNode jsonNode,
                                      ValidatorResultBuilder validatorResultBuilder)
             throws YangDataCborCodecException {
@@ -129,9 +129,8 @@ public class RpcDataCborCodec extends YangDataCborCodec<Rpc, RpcData> {
         }
         org.yangcentral.yangkit.data.api.model.YangDataContainer container =
                 (org.yangcentral.yangkit.data.api.model.YangDataContainer) parent;
-        for (DataDefinition def : schemaDefs) {
-            if (!(def instanceof SchemaNode)) continue;
-            SchemaNode childSchema = (SchemaNode) def;
+        for (DataNode childSchema : schemaDefs) {
+            if (!childSchema.isActive()) continue;
             String childName = childSchema.getIdentifier().getLocalName();
             JsonNode childNode = jsonNode.get(childName);
             if (childNode == null) continue;
@@ -139,25 +138,25 @@ public class RpcDataCborCodec extends YangDataCborCodec<Rpc, RpcData> {
                 if (childSchema instanceof Leaf) {
                     LeafDataCborCodec lc = new LeafDataCborCodec((Leaf) childSchema);
                     LeafData<?> ld = lc.buildData(childNode, validatorResultBuilder);
-                    if (ld != null) container.addChild(ld);
+                    if (ld != null) container.addDataChild(ld);
                 } else if (childSchema instanceof LeafList) {
                     LeafListDataCborCodec llc = new LeafListDataCborCodec((LeafList) childSchema);
                     if (childNode.isArray()) {
                         for (JsonNode el : childNode) {
                             LeafListData<?> lld = llc.buildData(el, validatorResultBuilder);
-                            if (lld != null) container.addChild(lld);
+                            if (lld != null) container.addDataChild(lld);
                         }
                     }
                 } else if (childSchema instanceof Container) {
                     ContainerDataCborCodec cc = new ContainerDataCborCodec((Container) childSchema);
                     ContainerData cd = cc.buildData(childNode, validatorResultBuilder);
-                    if (cd != null) container.addChild(cd);
+                    if (cd != null) container.addDataChild(cd);
                 } else if (childSchema instanceof YangList) {
                     ListDataCborCodec ldc = new ListDataCborCodec((YangList) childSchema);
                     if (childNode.isArray()) {
                         for (JsonNode entryNode : childNode) {
                             ListData entry = ldc.buildData(entryNode, validatorResultBuilder);
-                            if (entry != null) container.addChild(entry);
+                            if (entry != null) container.addDataChild(entry);
                         }
                     }
                 }

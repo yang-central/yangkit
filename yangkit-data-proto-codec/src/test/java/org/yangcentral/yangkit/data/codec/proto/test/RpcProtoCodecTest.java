@@ -81,6 +81,34 @@ public class RpcProtoCodecTest {
     }
 
     @Test
+    void readOnlyRpcUsesDistinctInputAndOutput() throws Exception {
+        roundTripMounted(false);
+        roundTripMounted(true);
+    }
+
+    private void roundTripMounted(boolean readOnly) throws Exception {
+        String yang = "module mounted {yang-version 1.1; namespace 'urn:mounted'; prefix m;"
+                + "grouping g {leaf id {type string;}} rpc echo {input {uses g;} output {uses g;}}}";
+        YangSchemaContext schema = readOnly
+                ? YangYinParser.compileReadOnly(java.util.Collections.singletonMap("mounted.yang", yang))
+                : YangYinParser.parse(new java.io.ByteArrayInputStream(yang.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        "mounted.yang", null);
+        assertTrue(schema.validate().isOk());
+        Rpc rpc = schema.getModules().get(0).getRpc("echo");
+        Input input = rpc.getInput();
+        assertNotSame(input.getDataNodeChildren().get(0), rpc.getOutput().getDataNodeChildren().get(0));
+        Descriptors.Descriptor descriptor = ProtoDescriptorManager.getInstance(ProtoCodecMode.SIMPLE).getDescriptor(input);
+        DynamicMessage message = DynamicMessage.newBuilder(descriptor)
+                .setField(descriptor.findFieldByName("id"), "one").build();
+        YangDataProtoCodec<?, ?> codec = YangDataProtoCodec.getInstance(input, ProtoCodecMode.SIMPLE);
+        ValidatorResultBuilder errors = new ValidatorResultBuilder();
+        InputData data = (InputData) codec.deserialize(message, errors);
+        assertTrue(errors.build().isOk(), errors.build().toString());
+        assertLeafString(data, "id", "one");
+        assertEquals(message, codec.serialize(data));
+    }
+
+    @Test
     public void testRpcDiscoveryAndCodecTypes() {
         YangDataProtoCodec<?, ?> rpcCodec = YangDataProtoCodec.getInstance(getInfoRpc);
         YangDataProtoCodec<?, ?> inputCodec = YangDataProtoCodec.getInstance(getInfoInput);

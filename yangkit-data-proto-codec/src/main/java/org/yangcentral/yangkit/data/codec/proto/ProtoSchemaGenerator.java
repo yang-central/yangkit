@@ -11,6 +11,7 @@ import org.yangcentral.yangkit.model.api.stmt.type.Bit;
 import org.yangcentral.yangkit.model.api.stmt.type.YangEnum;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -731,6 +732,14 @@ public class ProtoSchemaGenerator {
     private static List<DataDefinition> safeGetDataDefs(DataDefContainer c) {
         if (c == null) return null;
         try {
+            if (c instanceof SchemaNodeContainer) {
+                // Protobuf fields represent the mounted data, including uses and augments.
+                List<DataDefinition> fields = new ArrayList<>();
+                for (DataNode node : ((SchemaNodeContainer) c).getDataNodeChildren()) {
+                    if (node.isActive()) fields.add(node);
+                }
+                return fields;
+            }
             return c.getDataDefChildren();
         } catch (Exception e) {
             return null;
@@ -740,7 +749,7 @@ public class ProtoSchemaGenerator {
     private static List<SchemaNode> safeGetSchemaNodes(SchemaNodeContainer c) {
         if (c == null) return null;
         try {
-            return c.getSchemaNodeChildren();
+            return c.getEffectiveSchemaNodeChildren(true);
         } catch (Exception e) {
             return null;
         }

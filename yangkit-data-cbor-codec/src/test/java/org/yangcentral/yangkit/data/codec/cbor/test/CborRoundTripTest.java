@@ -61,6 +61,36 @@ public class CborRoundTripTest {
     // ------------------------------------------------------------------
 
     @Test
+    void sharedSchemaKeepsEachMountedLeaf() throws Exception {
+        roundTripMounted(false);
+        roundTripMounted(true);
+    }
+
+    private void roundTripMounted(boolean readOnly) throws Exception {
+        String yang = "module sites {yang-version 1.1; namespace 'urn:sites'; prefix s;"
+                + "grouping g {leaf id {type string;}} container a {uses g;} container b {uses g;}}";
+        YangSchemaContext schema = readOnly
+                ? YangYinParser.compileReadOnly(java.util.Collections.singletonMap("sites.yang", yang))
+                : YangYinParser.parse(new java.io.ByteArrayInputStream(yang.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        "sites.yang", null);
+        assertTrue(schema.validate().isOk());
+        for (String name : new String[]{"a", "b"}) {
+            Container container = (Container) schema.getModules().get(0).getDataDefChild(name);
+            Leaf leaf = (Leaf) container.getDataNodeChildren().get(0);
+            ContainerDataImpl data = new ContainerDataImpl(container);
+            data.setQName(container.getIdentifier());
+            data.addDataChild((LeafData<?>) YangDataBuilderFactory.getBuilder().getYangData(leaf, name));
+            ContainerDataCborCodec codec = new ContainerDataCborCodec(container);
+            ValidatorResultBuilder errors = new ValidatorResultBuilder();
+            ContainerData decoded = codec.deserialize(codec.serialize(data), errors);
+            assertTrue(errors.build().isOk(), errors.build().toString());
+            LeafData<?> value = (LeafData<?>) decoded.getDataChildren().get(0);
+            assertEquals(name, value.getStringValue());
+            assertSame(leaf, value.getSchemaNode());
+        }
+    }
+
+    @Test
     void testContainerRoundTrip() throws Exception {
         Container container = (Container) testModule.getDataDefChild("test-container");
         assertNotNull(container);

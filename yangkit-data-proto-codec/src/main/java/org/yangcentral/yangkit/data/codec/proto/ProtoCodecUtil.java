@@ -347,6 +347,14 @@ public class ProtoCodecUtil {
         if (container instanceof YangData) {
             schema = ((YangData<?>) container).getSchemaNode();
         }
+        if (schema instanceof SchemaNodeContainer) {
+            for (DataNode node : ((SchemaNodeContainer) schema).getDataNodeChildren()) {
+                if (node.isActive() && protoFieldName.equals(toSnakeCase(node.getIdentifier().getLocalName()))) {
+                    return node;
+                }
+            }
+            return null;
+        }
         if (schema instanceof DataDefContainer) {
             return searchInDataDefs((DataDefContainer) schema, protoFieldName);
         }

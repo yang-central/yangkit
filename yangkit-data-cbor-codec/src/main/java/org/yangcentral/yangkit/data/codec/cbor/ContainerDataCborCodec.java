@@ -28,13 +28,11 @@ import org.yangcentral.yangkit.data.api.model.ListData;
 import org.yangcentral.yangkit.data.impl.model.ContainerDataImpl;
 import org.yangcentral.yangkit.model.api.stmt.Anydata;
 import org.yangcentral.yangkit.model.api.stmt.Container;
-import org.yangcentral.yangkit.model.api.stmt.DataDefinition;
+import org.yangcentral.yangkit.model.api.stmt.DataNode;
 import org.yangcentral.yangkit.model.api.stmt.Leaf;
 import org.yangcentral.yangkit.model.api.stmt.LeafList;
-import org.yangcentral.yangkit.model.api.stmt.SchemaNode;
 import org.yangcentral.yangkit.model.api.stmt.YangList;
 
-import java.util.List;
 
 /**
  * CBOR codec for YANG container data (RFC 9254 §5.1).
@@ -67,10 +65,8 @@ public class ContainerDataCborCodec extends YangDataCborCodec<Container, Contain
             return containerData;
         }
 
-        List<DataDefinition> schemaDefs = getSchemaNode().getDataDefChildren();
-        for (DataDefinition def : schemaDefs) {
-            if (!(def instanceof SchemaNode)) continue;
-            SchemaNode childSchema = (SchemaNode) def;
+        for (DataNode childSchema : getSchemaNode().getDataNodeChildren()) {
+            if (!childSchema.isActive()) continue;
             String childName = childSchema.getIdentifier().getLocalName();
             JsonNode childNode = jsonNode.get(childName);
             if (childNode == null) continue;
@@ -79,7 +75,7 @@ public class ContainerDataCborCodec extends YangDataCborCodec<Container, Contain
                 if (childSchema instanceof Leaf) {
                     LeafDataCborCodec lc = new LeafDataCborCodec((Leaf) childSchema);
                     LeafData<?> ld = lc.buildData(childNode, validatorResultBuilder);
-                    if (ld != null) containerData.addChild(ld);
+                    if (ld != null) containerData.addDataChild(ld);
 
                 } else if (childSchema instanceof LeafList) {
                     // leaf-list is encoded as a JSON array; each element is one entry
@@ -88,7 +84,7 @@ public class ContainerDataCborCodec extends YangDataCborCodec<Container, Contain
                     if (childNode.isArray()) {
                         for (JsonNode element : childNode) {
                             LeafListData<?> lld = llc.buildData(element, validatorResultBuilder);
-                            if (lld != null) containerData.addChild(lld);
+                            if (lld != null) containerData.addDataChild(lld);
                         }
                     }
 
@@ -97,7 +93,7 @@ public class ContainerDataCborCodec extends YangDataCborCodec<Container, Contain
                     cc.setAnydataValidationContextResolver(getAnydataValidationContextResolver());
                     cc.setSourcePath(resolveChildSourcePath(childName));
                     ContainerData cd = cc.buildData(childNode, validatorResultBuilder);
-                    if (cd != null) containerData.addChild(cd);
+                    if (cd != null) containerData.addDataChild(cd);
 
                 } else if (childSchema instanceof YangList) {
                     // list is encoded as a JSON array; each element is one list entry
@@ -109,7 +105,7 @@ public class ContainerDataCborCodec extends YangDataCborCodec<Container, Contain
                         for (JsonNode entryNode : childNode) {
                             ldc.setSourcePath(resolveChildSourcePath(childName) + "[" + index + "]");
                             ListData entry = ldc.buildData(entryNode, validatorResultBuilder);
-                            if (entry != null) containerData.addChild(entry);
+                            if (entry != null) containerData.addDataChild(entry);
                             index++;
                         }
                     }
@@ -119,7 +115,7 @@ public class ContainerDataCborCodec extends YangDataCborCodec<Container, Contain
                     adc.setAnydataValidationContextResolver(getAnydataValidationContextResolver());
                     adc.setSourcePath(resolveChildSourcePath(childName));
                     AnyDataData anyData = adc.buildData(childNode, validatorResultBuilder);
-                    if (anyData != null) containerData.addChild(anyData);
+                    if (anyData != null) containerData.addDataChild(anyData);
                 }
                 // choice/case and other complex nodes are out of scope for this implementation
             } catch (YangDataCborCodecException e) {

@@ -27,14 +27,12 @@ import org.yangcentral.yangkit.data.api.model.ListData;
 import org.yangcentral.yangkit.data.api.model.NotificationData;
 import org.yangcentral.yangkit.data.impl.model.NotificationDataImpl;
 import org.yangcentral.yangkit.model.api.stmt.Container;
-import org.yangcentral.yangkit.model.api.stmt.DataDefinition;
+import org.yangcentral.yangkit.model.api.stmt.DataNode;
 import org.yangcentral.yangkit.model.api.stmt.Leaf;
 import org.yangcentral.yangkit.model.api.stmt.LeafList;
 import org.yangcentral.yangkit.model.api.stmt.Notification;
-import org.yangcentral.yangkit.model.api.stmt.SchemaNode;
 import org.yangcentral.yangkit.model.api.stmt.YangList;
 
-import java.util.List;
 
 /**
  * CBOR codec for YANG notification data (RFC 9254 §6.2).
@@ -66,10 +64,8 @@ public class NotificationDataCborCodec extends YangDataCborCodec<Notification, N
             return notificationData;
         }
 
-        List<DataDefinition> schemaDefs = getSchemaNode().getDataDefChildren();
-        for (DataDefinition def : schemaDefs) {
-            if (!(def instanceof SchemaNode)) continue;
-            SchemaNode childSchema = (SchemaNode) def;
+        for (DataNode childSchema : getSchemaNode().getDataNodeChildren()) {
+            if (!childSchema.isActive()) continue;
             String childName = childSchema.getIdentifier().getLocalName();
             JsonNode childNode = jsonNode.get(childName);
             if (childNode == null) continue;
@@ -78,7 +74,7 @@ public class NotificationDataCborCodec extends YangDataCborCodec<Notification, N
                 if (childSchema instanceof Leaf) {
                     LeafDataCborCodec lc = new LeafDataCborCodec((Leaf) childSchema);
                     LeafData<?> ld = lc.buildData(childNode, validatorResultBuilder);
-                    if (ld != null) notificationData.addChild(ld);
+                    if (ld != null) notificationData.addDataChild(ld);
 
                 } else if (childSchema instanceof LeafList) {
                     LeafList ll = (LeafList) childSchema;
@@ -86,14 +82,14 @@ public class NotificationDataCborCodec extends YangDataCborCodec<Notification, N
                     if (childNode.isArray()) {
                         for (JsonNode element : childNode) {
                             LeafListData<?> lld = llc.buildData(element, validatorResultBuilder);
-                            if (lld != null) notificationData.addChild(lld);
+                            if (lld != null) notificationData.addDataChild(lld);
                         }
                     }
 
                 } else if (childSchema instanceof Container) {
                     ContainerDataCborCodec cc = new ContainerDataCborCodec((Container) childSchema);
                     ContainerData cd = cc.buildData(childNode, validatorResultBuilder);
-                    if (cd != null) notificationData.addChild(cd);
+                    if (cd != null) notificationData.addDataChild(cd);
 
                 } else if (childSchema instanceof YangList) {
                     YangList listSchema = (YangList) childSchema;
@@ -101,7 +97,7 @@ public class NotificationDataCborCodec extends YangDataCborCodec<Notification, N
                     if (childNode.isArray()) {
                         for (JsonNode entryNode : childNode) {
                             ListData entry = ldc.buildData(entryNode, validatorResultBuilder);
-                            if (entry != null) notificationData.addChild(entry);
+                            if (entry != null) notificationData.addDataChild(entry);
                         }
                     }
                 }
