@@ -10,6 +10,10 @@ public class AbsoluteSchemaPath extends SchemaPathImpl implements SchemaPath.Abs
       super(steps);
    }
 
+   public AbsoluteSchemaPath(SchemaPath.Absolute parent, QName name) {
+      super(parent, name);
+   }
+
    public AbsoluteSchemaPath() {
    }
 

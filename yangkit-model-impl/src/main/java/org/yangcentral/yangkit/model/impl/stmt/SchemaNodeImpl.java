@@ -188,13 +188,11 @@ public abstract class SchemaNodeImpl extends EntityImpl implements SchemaNode {
          schemaPath.addStep(getIdentifier());
          return schemaPath;
       }
-      SchemaPath parentSchemaPath = parentSchemaNode.getSchemaPath();
+      SchemaPath.Absolute parentSchemaPath = parentSchemaNode.getSchemaPath();
       if(parentSchemaPath == null){
          parentSchemaPath = getSchemaPath(parentSchemaNode);
       }
-      SchemaPath.Absolute schemaPath = new AbsoluteSchemaPath(parentSchemaPath.getPath());
-      schemaPath.addStep(getIdentifier());
-      return schemaPath;
+      return new AbsoluteSchemaPath(parentSchemaPath, getIdentifier());
    }
    protected ValidatorResult buildSelf(BuildPhase phase) {
       ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder();

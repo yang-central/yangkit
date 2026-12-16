@@ -16,34 +16,69 @@ import org.yangcentral.yangkit.model.api.stmt.YangStatement;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.Collections;
+import java.util.EmptyStackException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Stack;
 
 public abstract class SchemaPathImpl implements SchemaPath {
-   private Stack<QName> steps = new Stack<>();
+   // A child takes a snapshot of its parent's prefix. Appending to either path
+   // replaces only that path's tail and never mutates the shared prefix.
+   private static final class Step {
+      final Step parent;
+      final QName name;
+      final int size;
+
+      Step(Step parent, QName name) {
+         this.parent = parent;
+         this.name = name;
+         this.size = parent == null ? 1 : parent.size + 1;
+      }
+   }
+
+   private volatile Step tail;
 
    public SchemaPathImpl(List<QName> steps) {
-      for (QName step : steps) {
-         this.steps.push(step);
+      for (QName name : steps) {
+         tail = new Step(tail, name);
       }
    }
 
    public SchemaPathImpl() {
    }
 
-   public void addStep(QName step) {
-      this.steps.push(step);
+   SchemaPathImpl(SchemaPath parent, QName name) {
+      if (parent instanceof SchemaPathImpl) {
+         tail = ((SchemaPathImpl) parent).tail;
+      } else {
+         for (QName step : parent.getPath()) {
+            tail = new Step(tail, step);
+         }
+      }
+      tail = new Step(tail, name);
+   }
+
+   public synchronized void addStep(QName step) {
+      tail = new Step(tail, step);
    }
 
    public QName getLast() {
-      return this.steps.peek();
+      Step last = tail;
+      if (last == null) {
+         throw new EmptyStackException();
+      }
+      return last.name;
    }
 
    public List<QName> getPath() {
-      return new ArrayList<>(this.steps);
+      Step last = tail;
+      List<QName> result = new ArrayList<>(last == null ? 0 : last.size);
+      for (Step step = last; step != null; step = step.parent) {
+         result.add(step.name);
+      }
+      Collections.reverse(result);
+      return result;
    }
 
    public String toString() {
@@ -53,15 +88,12 @@ public abstract class SchemaPathImpl implements SchemaPath {
       }
 
       boolean first = true;
-
-      QName step;
-      for(Iterator<QName> iterator = this.steps.iterator(); iterator.hasNext(); sb.append(step.getQualifiedName())) {
-         step = iterator.next();
+      for (QName step : getPath()) {
          if (!first) {
             sb.append("/");
-         } else {
-            first = false;
          }
+         sb.append(step.getQualifiedName());
+         first = false;
       }
 
       return sb.toString();
@@ -187,12 +219,22 @@ public abstract class SchemaPathImpl implements SchemaPath {
       } else if (!(o instanceof SchemaPathImpl)) {
          return false;
       } else {
-         SchemaPathImpl that = (SchemaPathImpl)o;
-         return Objects.equals(this.steps, that.steps);
+         Step left = tail;
+         Step right = ((SchemaPathImpl) o).tail;
+         while (left != right) {
+            if (left == null || right == null || left.size != right.size
+                    || !Objects.equals(left.name, right.name)) {
+               return false;
+            }
+            left = left.parent;
+            right = right.parent;
+         }
+         return true;
       }
    }
 
    public int hashCode() {
-      return Objects.hash(new Object[]{this.steps});
+      // Preserve the original Objects.hash(listOfSteps) contract.
+      return Objects.hash(getPath());
    }
 }

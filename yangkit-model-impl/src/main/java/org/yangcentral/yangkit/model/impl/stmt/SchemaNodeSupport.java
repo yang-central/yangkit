@@ -175,7 +175,7 @@ public class SchemaNodeSupport {
 
    public QName getIdentifier() {
       // delegate to owner's YangStatement identity
-      return new QName(owner.getContext().getNamespace(), ((YangStatementImpl) owner).getArgStr());
+      return new QName(owner.getContext().getNamespace(), owner.getArgStr());
    }
 
    protected SchemaNode getRealSchemaNode(SchemaNode schemaNode) {
@@ -204,13 +204,11 @@ public class SchemaNodeSupport {
          path.addStep(schemaNode.getIdentifier());
          return path;
       }
-      SchemaPath parentSchemaPath = parentSchemaNode.getSchemaPath();
+      SchemaPath.Absolute parentSchemaPath = parentSchemaNode.getSchemaPath();
       if (parentSchemaPath == null) {
          parentSchemaPath = getSchemaPath(parentSchemaNode);
       }
-      SchemaPath.Absolute path = new AbsoluteSchemaPath(parentSchemaPath.getPath());
-      path.addStep(schemaNode.getIdentifier());
-      return path;
+      return new AbsoluteSchemaPath(parentSchemaPath, schemaNode.getIdentifier());
    }
 
    public ValidatorResult buildSelf(BuildPhase phase) {
