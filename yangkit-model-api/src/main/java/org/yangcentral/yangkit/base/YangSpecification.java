@@ -23,6 +23,11 @@ public class YangSpecification {
       return YANG_VERSION_11;
    }
 
+   /** Independent built-in grammar of this version, without registered extensions. */
+   public YangSpecification copyBuiltins() {
+      return new YangSpecification(version);
+   }
+
    private YangSpecification(String version) {
       this.version = version;
       if (version.equals("1.1")) {

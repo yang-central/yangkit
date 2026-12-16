@@ -8,6 +8,7 @@ import org.yangcentral.yangkit.base.YangBuiltinKeyword;
 import org.yangcentral.yangkit.base.YangElement;
 import org.yangcentral.yangkit.model.api.LenientValidationOptions;
 import org.yangcentral.yangkit.model.api.schema.*;
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
 import org.yangcentral.yangkit.model.api.stmt.Module;
 import org.yangcentral.yangkit.model.api.stmt.SubModule;
 import org.yangcentral.yangkit.model.api.stmt.YangStatement;
@@ -23,6 +24,32 @@ import java.util.*;
 public class YangYinParser {
    static {
       YangStatementImplRegister.registerImpl();
+   }
+
+   /**
+    * Experimental single-module read-only compiler. Unsupported constructs are
+    * rejected with SchemaCompilationException, never silently dropped or expanded.
+    * Input ownership follows parse(InputStream, String, YangSchemaContext).
+    */
+   public static YangSchemaContext compileReadOnly(InputStream yang, String source)
+           throws YangParserException, IOException, DocumentException {
+      DeclarationContext declarations = new DeclarationContext();
+      parse(yang, source, declarations);
+      return declarations.compile();
+   }
+
+   /** Accepts a single YANG file or a directory containing one module. */
+   public static YangSchemaContext compileReadOnly(File source)
+           throws YangParserException, IOException, DocumentException {
+      List<File> files = getYangFiles(source);
+      if (files.size() != 1 || !files.get(0).getName().endsWith(".yang")) {
+         throw new SchemaCompilationException(SchemaCompilationException.Reason.UNSUPPORTED,
+                 "Expected one .yang file at " + source);
+      }
+      File file = files.get(0);
+      try (InputStream input = new FileInputStream(file)) {
+         return compileReadOnly(input, file.getAbsolutePath());
+      }
    }
 
    // -------------------------------------------------------------------------

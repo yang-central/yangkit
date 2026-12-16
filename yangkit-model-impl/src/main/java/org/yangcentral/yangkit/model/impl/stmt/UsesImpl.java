@@ -32,6 +32,7 @@ import org.yangcentral.yangkit.model.api.stmt.SchemaNodeContainer;
 import org.yangcentral.yangkit.model.api.stmt.Uses;
 import org.yangcentral.yangkit.model.api.stmt.YangStatement;
 import org.yangcentral.yangkit.model.impl.schema.SchemaPathImpl;
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
 import org.yangcentral.yangkit.util.ModelUtil;
 
 import java.util.ArrayList;
@@ -178,6 +179,10 @@ public class UsesImpl extends DataDefinitionImpl implements Uses {
 
          case SCHEMA_BUILD:{
 
+            // The read-only compiler binds validated declarations directly to typed views.
+            if (getContext().getSchemaContext() instanceof DeclarationContext) {
+               break;
+            }
             //build datadef
             List<DataDefinition> dataDefChildren = this.refGrouping.getDataDefChildren();
             for (DataDefinition dataDefinition : dataDefChildren) {
