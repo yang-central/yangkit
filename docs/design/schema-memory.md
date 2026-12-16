@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | M1 单层 uses 只读原型已实施，入口、限制和测量结果见第 9.5 节。跨 Context 共享尚未实施 |
+| 状态 | M2 已完成嵌套 uses 匿名模型验证，入口、限制和测量结果见第 9.6 节。跨 Context 共享尚未实施 |
 | 基线 | YangKit 1.7.0，`main` 提交 `1dfb9338` |
 | 开发分支 | `codex/schema-memory`，完成兼容性和稳定性验收后再考虑合入 `main` |
 | 适用范围 | YANG/YIN 解析、模型构建、Schema 查询、XPath、数据校验及各编码模块 |
@@ -440,6 +440,8 @@ mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest \
 
 ### 9.5 M1 单层 uses 只读原型（2026-12-16）
 
+本节保留 M1 的历史范围。当前能力和用法见第 9.6 节。
+
 **启用方式**　在重构分支使用 [YangYinParser](../../yangkit-parser/src/main/java/org/yangcentral/yangkit/parser/YangYinParser.java) 的显式入口。返回的 Context 已完成编译和校验。已有 `parse` 及其可变模型行为保持不变。
 
 ```java
@@ -484,4 +486,59 @@ done
 
 同一环境另用 `Instrumentation.getObjectSize` 测得 Uses 从 112 B 降至 40 B，Container 从 136 B 降至 48 B，Leaf 从 120 B 降至 32 B。这些是单对象浅大小，不含所引用的子数组、声明、路径及其他对象。
 
-单层模型 T3 堆增量下降约 96.3%，T4 下降约 79.8%。采样精度为 0.01 MiB，T5 的负值表明预热基线有偏差。表中堆增量不能作为精确保留大小或峰值。这个模型不包含真实适配信息使用的嵌套挂载和扩展，尚不能据此认定第 8.4 节的 10 MiB 目标达标。M2 需回到嵌套负载重新验证，跨 Context 复用仍安排在 M4。
+单层模型 T3 堆增量下降约 96.3%，T4 下降约 79.8%。采样精度为 0.01 MiB，T5 的负值表明预热基线有偏差。表中堆增量不能作为精确保留大小或峰值。这个模型不包含真实适配信息使用的嵌套挂载和扩展，尚不能据此认定第 8.4 节的 10 MiB 目标达标。第 9.6 节记录 M2 的嵌套负载验证。跨 Context 复用仍安排在 M4。
+
+### 9.6 M2 嵌套 uses 和重复挂载（2026-12-16）
+
+M2 在第 9.5 节的流和单文件入口上增加目录与内存源集合。只读编译接收 UTF-8 YANG 文件，模型集合须包含所有依赖，每个主模块只支持一个版本。也可以传入以来源名为键、YANG 文本为值的 `Map<String, String>`。调用方仍须显式选择入口。
+
+```java
+YangSchemaContext schema = YangYinParser.compileReadOnly(new File("models"));
+List<DataNode> roots = schema.getDataNodeChildren();
+```
+
+**绑定与共享**
+
+1. [编译入口](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/DeclarationContext.java) 检查模块、导入和扩展处理器。[模块视图](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/ModuleView.java) 先登记所有主模块与模块级 grouping，再解析引用。支持前向引用和导入别名。嵌套 uses 在声明中仅保存引用，检测到循环即停止编译。
+2. 只有实际挂载才创建子节点视图。引用的分组可以来自其他模块。节点的当前模块用于解析声明里的前缀，数据节点的 QName、路径及 JSON 标识使用挂载位置的命名空间。相同声明在同一个有效模块内共享只读 QName，构建索引在绑定后释放。
+3. [列表](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/ListView.java) 在子节点绑定后解析 key 和 unique。键节点、唯一约束引用、父链和配置属性属于当前实例。相同叶子声明挂到普通容器时不会继承列表键标志。支持 min-elements、max-elements、ordered-by。列表内叶子的默认值不会使列表自动创建条目。
+4. [枚举](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/EnumValues.java) 按声明保存成员及其显式或自动分配的数值，成员视图指向当前位置的 Type。支持无附加约束的 string、boolean、uint32 和 enumeration 及其默认值。通用扩展保留关键字、参数、扩展定义和嵌套扩展。注册了专用处理器的扩展会在编译前被拒绝。
+5. 为覆盖既有匿名模型，[when](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/SiblingWhen.java) 仅支持叶子与无前缀兄弟叶子的字符串相等比较，例如 `../method = 'post'`。编译时按挂载位置检查目标及循环依赖。查询表达式时创建本次求值使用的 XPath 对象。
+
+**验证范围**
+
+[嵌套回归](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/NestedReadOnlyTest.java) 检查编译中间树和发布后的 grouping 声明均未展开 uses。分别对照两种模式下的节点顺序、路径、JSON 标识、模块、类型、有效子语句、默认值、列表键、唯一约束、枚举和扩展。还检查了共享来源、挂载间父链隔离、反向引用数量、自定义扩展处理器拒绝和非法模型。[JSON 回归](../../yangkit-data-json-codec/src/test/java/org/yangcentral/yangkit/data/codec/json/test/ReadOnlyJsonTest.java) 使用两个模块，在两处挂载上重复使用相同列表键，验证独立数据往返、when 失败路径以及再次校验原文档。
+
+全仓库回归中启用 167 处挂载的字段对照与只读内存采样，共 658 项，657 项通过，示例模块跳过 1 项。可用下列命令分别复现回归和两种模式的独立采样。
+
+```sh
+mvn test -Dschema.compareMounts=167 -Dschema.memory=true -Dschema.workload=NESTED_READ_ONLY \
+  -DargLine="-Xms256m -Xmx1g -XX:+UseG1GC"
+
+for workload in NESTED NESTED_READ_ONLY
+do
+  mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest#measure \
+    -Dsurefire.failIfNoSpecifiedTests=false -Dschema.memory=true \
+    -Dschema.workload="$workload" -Dschema.sites=167 -Dschema.mounts=167 \
+    -DargLine="-Xms256m -Xmx1g -XX:+UseG1GC"
+done
+```
+
+**匿名嵌套模型的测量结果**
+
+沿用 M0 的双模块生成器。167 处挂载合计 2,505 个 Uses 和 26,052 个 DataNode。扫描摘要均为 `8a7ed4acac3581f4`。按第 9.5 节的 JVM 参数和预热方式，交替启动各五个独立 JVM，直接执行 `SchemaMemoryTest.measure()`。下表列出中位数及范围。
+
+| 阶段 | 原有入口 | 只读入口 |
+|---|---|---|
+| T1 编译校验完成 | 32.24 MiB（32.22～32.55） | 1.06 MiB（1.06～1.06） |
+| T2 首遍后保留全部数据节点 | 32.69 MiB（32.66～33.00） | 1.34 MiB（1.33～1.34） |
+| T3 再完整遍历十次 | 32.69 MiB（32.66～33.00） | 1.34 MiB（1.33～1.34） |
+| T4 额外持有各节点的 Context、路径步骤和有效子语句 | 48.78 MiB（48.76～49.09） | 9.70 MiB（9.70～9.70） |
+| T5 释放引用后 | −0.30 MiB（−0.30～−0.29） | −0.26 MiB（−0.26～−0.26） |
+| 构建 | 311.88 ms（275.07～325.11） | 32.62 ms（25.66～35.32） |
+| 首次遍历 | 20.57 ms（19.57～21.65） | 10.91 ms（10.77～11.32） |
+| 后十次遍历的单次均值 | 17.30 ms（16.88～20.50） | 12.37 ms（10.27～14.37） |
+
+匿名模型的 T3 堆增量降低约 95.9%，T4 降低约 80.1%。T5 为负反映预热基线有偏差。另用上述 Maven 独立采样命令各跑一次，T3 为 33.21 和 1.74 MiB，T4 为 49.31 和 10.11 MiB。不同启动方式下采样值有波动，均为主动 GC 后的估算。
+
+**发布限制**　当前验证覆盖匿名模型的模拟界面扫描。尚未支持 typedef、leafref、union、leaf-list、refine、augment、通用 XPath、子模块、多版本选择与自定义扩展处理器。第 8.4 节的 10 MiB 门槛适用于真实核心样本的 T3，仍需在 M3 补齐语义后验证。原有入口保持可用，多 Context 声明缓存留在 M4。

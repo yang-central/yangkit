@@ -24,19 +24,24 @@ add the maven dependency to your pom.xml
         
 ## How to use
 
-### Experimental read-only compilation (M1)
+### Experimental read-only compilation (M2)
 
-On the schema-memory branch, a single YANG module can reuse one grouping at multiple sites.
-The result is validated and supports typed traversal through the existing model interfaces.
+On the schema-memory branch, use a single YANG file, a directory of YANG modules,
+or a `Map<String, String>` from source names to YANG texts. Include all imports.
+The returned schema has already been validated. Traverse it with the existing model interfaces.
 
 ```java
-YangSchemaContext schema = YangYinParser.compileReadOnly(new File("sites.yang"));
+YangSchemaContext schema = YangYinParser.compileReadOnly(new File("models"));
+List<DataNode> roots = schema.getDataNodeChildren();
 ```
 
-This prototype supports containers, simple string and boolean leaves, and single-level uses.
-It rejects unsupported constructs with `SchemaCompilationException.Reason.UNSUPPORTED`.
+M2 supports nested uses of module-level groupings, containers, keyed lists,
+simple string, boolean, uint32 and enumeration leaves, and generic extension metadata.
+A leaf's `when` may compare a sibling with a string literal.
+Unsupported constructs, including registered extension handlers, raise
+`SchemaCompilationException` with reason `UNSUPPORTED`. No automatic fallback occurs.
 Use the existing `parse` methods for editable models and the full language.
-See [section 9.5 of the design](../docs/design/schema-memory.md) for limitations and measurements.
+See [section 9.6 of the design](../docs/design/schema-memory.md) for details and measurements.
 
 ### parse yang files from directory
 ```

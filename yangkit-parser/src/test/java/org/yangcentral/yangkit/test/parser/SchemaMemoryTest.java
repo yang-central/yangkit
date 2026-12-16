@@ -18,6 +18,14 @@ class SchemaMemoryTest {
     private int uses;
 
     @Test
+    void nestedTraversalMatchesLegacy() throws Exception {
+        YangSchemaContext legacy = GroupingFixture.load(3, 2);
+        YangSchemaContext shared = GroupingFixture.load(3, 2, true);
+        assertEquals(scan(legacy, false), scan(shared, true));
+        assertEquals(313, held.size());
+    }
+
+    @Test
     void flatTraversalMatchesLegacy() throws Exception {
         YangSchemaContext legacy = GroupingFixture.flat(3, 2, false);
         YangSchemaContext shared = GroupingFixture.flat(3, 2, true);
@@ -26,14 +34,16 @@ class SchemaMemoryTest {
     }
 
     private enum Workload {
-        NESTED, FLAT_LEGACY, FLAT_READ_ONLY;
+        NESTED, NESTED_READ_ONLY, FLAT_LEGACY, FLAT_READ_ONLY;
 
         YangSchemaContext load(int sites, int mounts) throws Exception {
-            return this == NESTED ? GroupingFixture.load(sites, mounts)
-                    : GroupingFixture.flat(sites, mounts, this == FLAT_READ_ONLY);
+            if (this == NESTED || this == NESTED_READ_ONLY) {
+                return GroupingFixture.load(sites, mounts, this == NESTED_READ_ONLY);
+            }
+            return GroupingFixture.flat(sites, mounts, this == FLAT_READ_ONLY);
         }
 
-        int usesPerMount() { return this == NESTED ? 15 : 1; }
+        int usesPerMount() { return this == NESTED || this == NESTED_READ_ONLY ? 15 : 1; }
     }
 
     @Test
