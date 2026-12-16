@@ -8,6 +8,10 @@ import org.yangcentral.yangkit.model.api.stmt.*;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -16,6 +20,7 @@ class SchemaMemoryTest {
     private final ArrayList<DataNode> held = new ArrayList<>();
     private final ArrayList<Object> metadata = new ArrayList<>();
     private int uses;
+    private int schemaNodes;
 
     @Test
     void nestedTraversalMatchesLegacy() throws Exception {
@@ -34,9 +39,12 @@ class SchemaMemoryTest {
     }
 
     private enum Workload {
-        NESTED, NESTED_READ_ONLY, FLAT_LEGACY, FLAT_READ_ONLY;
+        NESTED, NESTED_READ_ONLY, FLAT_LEGACY, FLAT_READ_ONLY, ARCHIVE, ARCHIVE_READ_ONLY;
+
+        boolean archive() { return this == ARCHIVE || this == ARCHIVE_READ_ONLY; }
 
         YangSchemaContext load(int sites, int mounts) throws Exception {
+            if (archive()) return ArchiveFixture.load(this == ARCHIVE_READ_ONLY);
             if (this == NESTED || this == NESTED_READ_ONLY) {
                 return GroupingFixture.load(sites, mounts, this == NESTED_READ_ONLY);
             }
@@ -65,6 +73,7 @@ class SchemaMemoryTest {
 
     private void countUses(SchemaNodeContainer parent) {
         for (SchemaNode node : parent.getSchemaNodeChildren()) {
+            schemaNodes++;
             if (node instanceof Uses) {
                 uses++;
             }
@@ -123,6 +132,7 @@ class SchemaMemoryTest {
         metadata.clear();
         metadata.trimToSize();
         uses = 0;
+        schemaNodes = 0;
     }
 
     @Test
@@ -133,13 +143,37 @@ class SchemaMemoryTest {
         int sites = Integer.getInteger("schema.sites", 167);
         int mounts = Integer.getInteger("schema.mounts", sites);
         for (int i = 0; i < 3; i++) {
-            verifyShape(workload.load(3, 1), 3, 1, workload);
+            Workload warmup = workload.archive()
+                    ? (workload == Workload.ARCHIVE ? Workload.NESTED : Workload.NESTED_READ_ONLY) : workload;
+            verifyShape(warmup.load(3, 1), 3, 1, warmup);
             release();
         }
         long base = used();
+        if (Boolean.getBoolean("schema.peak")) {
+            measureBuildPeak(sites, mounts, base, workload);
+            return;
+        }
         measureLiveGraph(sites, mounts, base, workload);
         release();
         sample("T5 released", base);
+    }
+
+    // Separate process from T1–T5 so polling cannot affect the traversal timings.
+    private void measureBuildPeak(int sites, int mounts, long base, Workload workload) throws Exception {
+        Runtime runtime = Runtime.getRuntime();
+        AtomicLong peak = new AtomicLong(base);
+        Runnable sample = () -> peak.accumulateAndGet(runtime.totalMemory() - runtime.freeMemory(), Math::max);
+        ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            sampler.scheduleAtFixedRate(sample, 0, 2, TimeUnit.MILLISECONDS);
+            YangSchemaContext schema = workload.load(sites, mounts);
+            sample.run();
+            assertNotNull(schema);
+        } finally {
+            sampler.shutdownNow();
+            assertTrue(sampler.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        System.out.printf(Locale.ROOT, "Sampled build peak: %.2f MiB%n", (peak.get() - base) / 1048576.0);
     }
 
     private void measureLiveGraph(int sites, int mounts, long base, Workload workload) throws Exception {
@@ -148,11 +182,11 @@ class SchemaMemoryTest {
         long build = System.nanoTime() - start;
         sample("T1 validated", base);
         countUses(schema);
-        assertEquals(workload.usesPerMount() * mounts, uses);
+        if (!workload.archive()) assertEquals(workload.usesPerMount() * mounts, uses);
         start = System.nanoTime();
         long hash = scan(schema, true);
         long first = System.nanoTime() - start;
-        assertEquals(sites + 155 * mounts, held.size());
+        if (!workload.archive()) assertEquals(sites + 155 * mounts, held.size());
         sample("T2 first traversal", base);
         start = System.nanoTime();
         for (int i = 0; i < 10; i++) {
@@ -167,8 +201,8 @@ class SchemaMemoryTest {
         }
         sample("T4 held metadata", base);
         System.out.printf(Locale.ROOT,
-                "sites=%d mounts=%d uses=%d nodes=%d hash=%016x build=%.2fms first=%.2fms repeatMean=%.2fms%n",
-                sites, mounts, uses, held.size(), hash, build / 1e6, first / 1e6, repeat / 1e7);
+                "schemaNodes=%d uses=%d nodes=%d hash=%016x build=%.2fms first=%.2fms repeatMean=%.2fms%n",
+                schemaNodes, uses, held.size(), hash, build / 1e6, first / 1e6, repeat / 1e7);
     }
 
     private static long used() throws InterruptedException {

@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | M2 已完成嵌套 uses 匿名模型验证，入口、限制和测量结果见第 9.6 节。跨 Context 共享尚未实施 |
+| 状态 | M3 已通过核心样本的有序遍历、诊断和内存验证，真实界面联调待完成。详见第 9.7 节。跨 Context 共享留在 M4 |
 | 基线 | YangKit 1.7.0，`main` 提交 `1dfb9338` |
 | 开发分支 | `codex/schema-memory`，完成兼容性和稳定性验收后再考虑合入 `main` |
 | 适用范围 | YANG/YIN 解析、模型构建、Schema 查询、XPath、数据校验及各编码模块 |
@@ -360,7 +360,7 @@ SourceBlob 优先持有原始字节，按确定的字符集和格式解码。单
 
 ### 8.4 验收门槛
 
-以下为提议的工程目标，除基线以外均未实测达成。发布评审必须附完整结果，不能把回退到 LEGACY 的测试当作共享模式通过。
+以下为工程目标，各阶段的实测范围见第 9 节。发布评审必须附完整结果，不能把回退到 LEGACY 的测试当作共享模式通过。
 
 | 类别 | 门槛 |
 |---|---|
@@ -440,7 +440,7 @@ mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest \
 
 ### 9.5 M1 单层 uses 只读原型（2026-12-16）
 
-本节保留 M1 的历史范围。当前能力和用法见第 9.6 节。
+本节保留 M1 的历史范围。当前能力和用法见第 9.7 节。
 
 **启用方式**　在重构分支使用 [YangYinParser](../../yangkit-parser/src/main/java/org/yangcentral/yangkit/parser/YangYinParser.java) 的显式入口。返回的 Context 已完成编译和校验。已有 `parse` 及其可变模型行为保持不变。
 
@@ -541,4 +541,61 @@ done
 
 匿名模型的 T3 堆增量降低约 95.9%，T4 降低约 80.1%。T5 为负反映预热基线有偏差。另用上述 Maven 独立采样命令各跑一次，T3 为 33.21 和 1.74 MiB，T4 为 49.31 和 10.11 MiB。不同启动方式下采样值有波动，均为主动 GC 后的估算。
 
-**发布限制**　当前验证覆盖匿名模型的模拟界面扫描。尚未支持 typedef、leafref、union、leaf-list、refine、augment、通用 XPath、子模块、多版本选择与自定义扩展处理器。第 8.4 节的 10 MiB 门槛适用于真实核心样本的 T3，仍需在 M3 补齐语义后验证。原有入口保持可用，多 Context 声明缓存留在 M4。
+**M2 当时的限制**　验证覆盖匿名模型的模拟界面扫描。尚未支持 typedef、leafref、union、leaf-list、refine、augment、通用 XPath、子模块、多版本选择与自定义扩展处理器。第 8.4 节的 10 MiB 门槛适用于真实核心样本的 T3，仍需在 M3 补齐语义后验证。原有入口保持可用，多 Context 声明缓存留在 M4。
+
+### 9.7 M3 核心样本和挂载语义（2026-12-16）
+
+**本阶段结论**
+
+单 Context 核心样本通过 `YangYinParser.compileReadOnly` 全程构建，无 LEGACY 回退。保留全部节点再遍历十次，堆增量中位数由 47.95 MiB 降到 3.01 MiB，下降约 93.7%，达到第 8.4 节的 T3 目标。若界面还长期保留每个节点的 Context、路径步骤和有效子语句，T4 会升至 11.44 MiB。建议界面持有节点引用，按需读取派生信息。实际生成器的内存、字段显示和交互仍需联调。
+
+**实现范围**
+
+- 声明阶段执行依赖解析、初始化、LINKAGE、GRAMMAR 和 SCHEMA_BUILD。在只读入口中跳过旧的 uses 克隆和依赖克隆的 refine 写入。保留解析器的根节点顺序，按原对象身份对应到各模块的挂载视图。
+- `Modifiers` 按挂载位置解析相对目标和跨模块绝对目标，分轮接入 augment，再处理 refine 和 deviation。只有修改过的实例保存属性覆盖、must 变更或禁用标记。声明查询和有效属性查询保持分离。
+- `Bindings` 先传播 config 和支持状态，计算 mandatory，绑定 key 和 unique，再检查 XPath、类型、leafref 循环及默认值。typedef 和 union 中的相对 leafref 以当前挂载点和声明共同查找目标。每次请求 XPath 都创建独立的求值对象。
+- 支持模块级 typedef、整数、string、boolean、enumeration、union、leafref、范围与长度限制、pattern、leaf-list、choice 和显式或简写 case。Action、RPC 输入输出和 notification 保留独立的树。普通数据查询可穿过 uses、augment、choice 和 case。
+- 局部 typedef、局部 grouping、子模块、多版本选择、feature、语义扩展处理器、部分内置类型以及修改 type、unique、leaf-list 默认值等变更仍超出当前范围。需要完整语言或写操作时继续使用原入口。跨 Context 声明复用、缓存上限和逐出属于 M4。
+
+**对照和回归**
+
+使用同一份本地 ZIP 的相同文件顺序，旧模式与只读模式均得到 28,951 个 SchemaNode，含 2,515 个 Uses，26,267 个 DataNode，遍历摘要均为 `c982884389a3aa38`。测试逐项比对数据节点的有序字段快照，包含路径、配置、键、类型、枚举、有效子语句与扩展。213 条告警按原顺序比较级别、标签、业务标签、消息和来源。旧模式中 168 条克隆相关告警仅有模块名和版本。对这一类位置，测试要求只读结果指向相符的源文件且带行列。其余位置按原值比较。
+
+匿名用例覆盖修改隔离、跨模块引用、无效目标、循环引用、不同文档并发校验和 JSON、XML、CBOR、Proto 的针对性往返。另发现旧入口也会漏掉 uses 下的 CBOR 容器字段和 Proto RPC 输入字段。最小复现为两个容器或输入输出共用只含一个 id 叶子的 grouping。原 Codec 只遍历数据定义，无法在 uses 下找到 id。修正后读取挂载后的活动数据节点，CBOR 写回时按数据路径补齐虚拟父节点。两个入口共用回归用例。这一变更也会使以前缺少这些字段的 Proto 描述符发生变化，使用方应复核生成结果。
+
+全仓 Maven 回归含核心样本和 167 处匿名挂载，共 672 项，671 项通过，IETFCasesTest 跳过 1 项。尚未接入真实界面生成器，也未完成第 8.2 节所有语言特性和生命周期组合。只读入口保持实验状态。
+
+**单 Context 测量**
+
+使用 OpenJDK 17.0.20、G1、`-Xms256m -Xmx1g`，交替启动各五个独立 JVM 直接执行 `SchemaMemoryTest.measure()`。每个进程用同模式的小型嵌套模型预热三轮，构建包含读取 ZIP。表中为中位数及范围，T1～T5 以主动 GC 后的 T0 为基线。峰值另起各五个进程，每 2 ms 采样已用堆并在构建结束时补一次采样，含临时对象，可能漏掉短暂峰值。
+
+| 指标 | 原有入口 | 只读入口 |
+|---|---|---|
+| 构建期采样峰值增量 | 179.90 MiB（177.79～181.47） | 32.69 MiB（32.20～32.74） |
+| T1 编译校验完成 | 47.05 MiB（46.99～47.06） | 2.77 MiB（2.77～2.77） |
+| T2 首遍后保留全部数据节点 | 47.95 MiB（47.90～47.96） | 3.01 MiB（3.01～3.01） |
+| T3 再完整遍历十次 | 47.95 MiB（47.90～47.96） | 3.01 MiB（3.01～3.01） |
+| T4 额外持有元数据 | 64.02 MiB（63.96～64.03） | 11.44 MiB（11.44～11.44） |
+| T5 释放引用后 | −0.03 MiB（−0.03～−0.02） | 0.02 MiB（0.02～0.02） |
+| 构建 | 534.98 ms（463.54～574.15） | 144.15 ms（138.36～147.19） |
+| 首次遍历 | 63.10 ms（62.15～63.35） | 15.42 ms（14.62～16.25） |
+| 后十次遍历的单次均值 | 53.91 ms（53.33～54.25） | 10.71 ms（10.34～13.38） |
+
+单独保留各入口的构建结果并执行 `jcmd <pid> GC.class_histogram`。原有入口存活 146,328 个 YangContext、18,406 个 LeafImpl、2,523 个 UsesImpl。只读入口存活 1,824 个 Declaration、18,406 个 LeafView、2,523 个 UsesView，未见上述三种旧对象或 DeclarationContext。直方图包含声明侧节点，和挂载树计数的统计范围不同。T5 的微小负值来自预热和采样误差。测量只覆盖模型堆，不能据此推算整个应用的峰值或多厂商并发加载的上限。
+
+**复现**
+
+在仓库根目录设置环境变量 `ARCHIVE` 为本地 ZIP 的绝对路径。测试按条目顺序读取其中的 UTF-8 YANG 文件，不解压到磁盘。仓库不包含业务文件。未指定样本时跳过专用差分。以下命令使用 Maven 测试进程，启动和预热差异会影响数值。
+
+```sh
+mvn test -Dschema.compareMounts=167 -Dschema.archive="$ARCHIVE"
+
+for workload in ARCHIVE ARCHIVE_READ_ONLY; do
+  for peak in false true; do
+    mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest#measure \
+      -Dsurefire.failIfNoSpecifiedTests=false -Dschema.memory=true \
+      -Dschema.archive="$ARCHIVE" -Dschema.workload="$workload" \
+      -Dschema.peak="$peak" -DargLine="-Xms256m -Xmx1g -XX:+UseG1GC"
+  done
+done
+```

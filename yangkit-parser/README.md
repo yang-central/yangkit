@@ -24,7 +24,7 @@ add the maven dependency to your pom.xml
         
 ## How to use
 
-### Experimental read-only compilation (M2)
+### Experimental read-only compilation (M3)
 
 On the schema-memory branch, use a single YANG file, a directory of YANG modules,
 or a `Map<String, String>` from source names to YANG texts. Include all imports.
@@ -35,13 +35,22 @@ YangSchemaContext schema = YangYinParser.compileReadOnly(new File("models"));
 List<DataNode> roots = schema.getDataNodeChildren();
 ```
 
-M2 supports nested uses of module-level groupings, containers, keyed lists,
-simple string, boolean, uint32 and enumeration leaves, and generic extension metadata.
-A leaf's `when` may compare a sibling with a string literal.
-Unsupported constructs, including registered extension handlers, raise
-`SchemaCompilationException` with reason `UNSUPPORTED`. No automatic fallback occurs.
-Use the existing `parse` methods for editable models and the full language.
-See [section 9.6 of the design](../docs/design/schema-memory.md) for details and measurements.
+M3 binds nested module-level groupings at each use site. Supported models can
+include containers, lists, leaf-lists, choices, RPCs, actions, notifications,
+module-level typedefs, integers, strings, booleans, enumerations, unions and
+leafrefs. Mounted views resolve relative paths, defaults, list keys, XPath
+constraints, generic extension metadata and a subset of schema modifications.
+The compiler keeps declarations within one context. Callers may retain node
+references and obtain contexts and effective metadata on demand.
+
+This API remains experimental. Local typedefs and groupings, submodules,
+multiple revisions of a module, feature selection, custom extension handlers,
+some built-in types and some changes (such as replacing a type or changing
+unique constraints) are outside the supported subset. Unsupported constructs
+raise `SchemaCompilationException` with reason `UNSUPPORTED`. No automatic
+fallback occurs. Use the existing `parse` methods for editable models and the
+full language. [Section 9.7 of the design](../docs/design/schema-memory.md)
+describes coverage, memory measurements and pending UI integration.
 
 ### parse yang files from directory
 ```
