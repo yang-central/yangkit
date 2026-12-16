@@ -19,6 +19,7 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     final Map<String, GroupingView> groups;
     private final String sourceText;
     final Map<String, Extension> extensions = new LinkedHashMap<>();
+    final Map<String, TypedefView> typedefs = new LinkedHashMap<>();
     private final Map<String, ImportView> imports = new LinkedHashMap<>();
     private final List<Module> dependencies = new ArrayList<>();
     private final List<Module> dependents = new ArrayList<>();
@@ -33,6 +34,7 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
                 URI.create(d.find(NAMESPACE).argument), d.find(PREFIX).argument);
         Map<String, GroupingView> declarations = new LinkedHashMap<>();
         for (Declaration child : d.children) {
+            if (child.kind == TYPEDEF) typedefs.put(child.argument, new TypedefView(child, this));
             if (child.kind == EXTENSION) extensions.put(child.argument, new ExtensionView(child, this));
             if (child.kind == IMPORT) {
                 ImportView link = new ImportView(child, this);
@@ -64,6 +66,10 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     void bind() {
         for (GroupingView group : groups.values()) group.bind();
         nodes = NodeView.bind(this, null);
+        schema.modifiers.collect(this);
+    }
+
+    void finish() {
         checkExtensions(this);
         names = null;
     }
@@ -75,7 +81,7 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
 
     private void checkExtensions(StatementView parent) {
         for (Declaration d : parent.declaration.children) {
-            if (d.isComment()) continue;
+            if (d.extensionKeyword == null && !d.containsExtensions) continue;
             StatementView view = parent.child(d);
             if (d.extensionKeyword != null) {
                 resolve(d.extensionKeyword, view);
@@ -91,13 +97,17 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     ModuleView effectiveModule() { return this; }
     @Override
     StatementView child(Declaration d) {
+        if (d.kind == AUGMENT || d.kind == DEVIATION) return schema.modifiers.get(this, d);
+        if (d.kind == TYPEDEF) return typedefs.get(d.argument);
         if (d.kind == IMPORT) return imports.get(d.find(PREFIX).argument);
         if (d.kind == EXTENSION) return (StatementView) extensions.get(d.argument);
         if (d.kind == GROUPING) return groups.get(d.argument);
         return d.isNode() ? NodeView.lookup(nodes, d) : super.child(d);
     }
-    public List<DataDefinition> getDataDefChildren() { return Collections.unmodifiableList(Arrays.asList(nodes)); }
+    public List<DataDefinition> getDataDefChildren() { return NodeView.select(nodes, DataDefinition.class); }
     public List<SchemaNode> getSchemaNodeChildren() { return Collections.unmodifiableList(Arrays.asList(nodes)); }
+    public List<Typedef> getTypedefs() { return Collections.unmodifiableList(new ArrayList<>(typedefs.values())); }
+    public Typedef getTypedef(String name) { return typedefs.get(name); }
     public List<Grouping> getGroupings() { return Collections.unmodifiableList(new ArrayList<>(groups.values())); }
     public Grouping getGrouping(String name) { return groups.get(name); }
     public MainModule getMainModule() { return this; }
@@ -145,8 +155,11 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     }
     public List<YangStatement> getEffectiveDefinitionStatement() {
         List<YangStatement> result = new ArrayList<>(getExtensions());
+        result.addAll(getTypedefs());
         result.addAll(getGroupings());
         result.addAll(getEffectiveSchemaNodeChildren());
+        result.addAll(getAugments());
+        result.addAll(getDeviations());
         return Collections.unmodifiableList(result);
     }
     public List<YangStatement> getEffectiveSubStatements() {
@@ -166,10 +179,13 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     public Feature getFeature(String name) { return null; }
     public List<Identity> getIdentities() { return Collections.emptyList(); }
     public Identity getIdentity(String name) { return null; }
-    public List<Augment> getAugments() { return Collections.emptyList(); }
-    public List<Rpc> getRpcs() { return Collections.emptyList(); }
-    public Rpc getRpc(String name) { return null; }
-    public List<Deviation> getDeviations() { return Collections.emptyList(); }
+    public List<Augment> getAugments() { return schema.modifiers.list(this, Augment.class); }
+    public List<Rpc> getRpcs() { return declared(Rpc.class, RPC); }
+    public Rpc getRpc(String name) {
+        for (Rpc rpc : getRpcs()) if (rpc.getArgStr().equals(name)) return rpc;
+        return null;
+    }
+    public List<Deviation> getDeviations() { return schema.modifiers.list(this, Deviation.class); }
     public List<Module> getDependentBys() { return Collections.unmodifiableList(dependents); }
     public List<Module> getDependencies() { return Collections.unmodifiableList(dependencies); }
     public List<YangStructure> getStructures() { return Collections.emptyList(); }
@@ -183,7 +199,7 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     public ValidatorResult addAugmentStructure(AugmentStructure structure) { throw readOnly(); }
 }
 
-final class GroupingView extends EntityView implements Grouping, Definitions, NoActions {
+final class GroupingView extends EntityView implements Grouping, Definitions, DeclaredActions {
     NodeView[] nodes;
     private boolean binding;
     private final List<YangStatement> users = new ArrayList<>();
@@ -210,9 +226,11 @@ final class GroupingView extends EntityView implements Grouping, Definitions, No
     public List<YangStatement> getReferencedBy() { return Collections.unmodifiableList(users); }
     public void addReference(YangStatement statement) { throw readOnly(); }
     public void delReference(YangStatement statement) { throw readOnly(); }
-    public List<DataDefinition> getDataDefChildren() { return Collections.unmodifiableList(Arrays.asList(nodes)); }
+    public List<DataDefinition> getDataDefChildren() { return NodeView.select(nodes, DataDefinition.class); }
     public List<YangStatement> getEffectiveSubStatements() {
-        List<YangStatement> result = new ArrayList<>(getDataDefChildren());
+        List<YangStatement> result = new ArrayList<>(getActions());
+        result.addAll(getDataDefChildren());
+        result.addAll(getNotifications());
         appendMetadata(result);
         return Collections.unmodifiableList(result);
     }

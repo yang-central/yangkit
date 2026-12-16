@@ -1,5 +1,8 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
+import org.yangcentral.yangkit.base.BuildPhase;
+import org.yangcentral.yangkit.base.YangContext;
+import org.yangcentral.yangkit.common.api.validate.ValidatorResultBuilder;
 import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.model.api.schema.SchemaCompilationException;
@@ -74,11 +77,28 @@ public final class DeclarationContext extends YangSchemaContextImpl {
             }
             checkHandlers(definition, prefixes);
         }
-        ValidatorResult result = super.validate();
+        // Later legacy phases resolve modifiers, keys and XPath on a cloned tree.
+        // At this point uses only have declaration edges, so run these checks on
+        // the completed view tree in Modifiers and Bindings instead.
+        buildDependencies();
+        ValidatorResultBuilder diagnostics = new ValidatorResultBuilder();
+        for (Module module : getModules()) {
+            module.setContext(new YangContext(this, module));
+            diagnostics.merge(module.init());
+        }
+        for (Module module : getModules()) {
+            for (BuildPhase phase : new BuildPhase[]{BuildPhase.LINKAGE, BuildPhase.GRAMMAR, BuildPhase.SCHEMA_BUILD}) {
+                ValidatorResult step = module.build(phase);
+                diagnostics.merge(step);
+                if (!step.isOk()) throw invalid(diagnostics.build().toString());
+            }
+        }
+        for (Module module : getModules()) diagnostics.merge(module.afterValidate());
+        ValidatorResult result = diagnostics.build();
         if (!result.isOk()) {
             throw invalid(result.toString());
         }
-        return new CompiledSchema(definitions, getParseResult(), result);
+        return new CompiledSchema(definitions, getParseResult(), getSchemaNodeChildren(), result);
     }
 
     private static void checkHandlers(Declaration d, Map<String, URI> prefixes) {

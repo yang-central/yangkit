@@ -22,7 +22,15 @@ final class Metadata {
 
     static StatementView create(Declaration d, StatementView parent) {
         switch (d.kind) {
-            case WHEN: return new SiblingWhen(d, parent);
+            case PATH: return new PathView(d, parent);
+            case REQUIREINSTANCE: return new RequireView(d, parent);
+            case LENGTH: return new Bounds.LengthView(d, parent);
+            case RANGE: return new Bounds.RangeView(d, parent);
+            case PATTERN: return new Bounds.PatternView(d, parent);
+            case WHEN: return new WhenView(d, parent);
+            case MUST: return new MustView(d, parent);
+            case ERRORAPPTAG: return new AppTagView(d, parent);
+            case ERRORMESSAGE: return new MessageView(d, parent);
             case ENUM: return new EnumValues.Member(d, parent);
             case VALUE: return new EnumValues.Number(d, parent);
             case MINELEMENTS: return new MinView(d, parent);
@@ -127,37 +135,9 @@ final class Metadata {
     private static final class DefaultView extends StatementView implements Default {
         DefaultView(Declaration d, StatementView p) { super(d, p); }
         public Object getValue() {
-            switch (owner.declaration.find(TYPE).argument) {
-                case "boolean": return Boolean.valueOf(getArgStr());
-                case "uint32": return uint32(declaration);
-                default: return getArgStr();
-            }
+            return TypeView.decode(owner, getArgStr());
         }
         public void setValue(Object value) { throw readOnly(); }
-    }
-
-    private static final class TypeView extends StatementView implements Type {
-        TypeView(Declaration d, StatementView p) { super(d, p); }
-        public boolean isDerivedType() { return false; }
-        public Typedef getDerived() { return null; }
-        public Type getBuiltinType() { return this; }
-        public Type getBaseType() { return null; }
-        public YangStatement getReferenceStatement() { return null; }
-        public Restriction<?> getRestriction() {
-            switch (getArgStr()) {
-                case "boolean": return BOOLEAN;
-                case "string": return STRING;
-                case "uint32": return UINT32;
-                case "enumeration": return new EnumValues(this);
-                default: throw new IllegalStateException(getArgStr());
-            }
-        }
-        public List<YangStatement> getEffectiveSubStatements() {
-            if (declaration.enumValues == null) return super.getEffectiveSubStatements();
-            List<YangStatement> result = new ArrayList<>(new EnumValues(this).getEnums());
-            result.addAll(getUnknowns());
-            return Collections.unmodifiableList(result);
-        }
     }
 
     static Long uint32(Declaration d) {
@@ -170,7 +150,7 @@ final class Metadata {
         throw DeclarationContext.invalid("Invalid uint32 default at " + d.position);
     }
 
-    private static final UInt32 UINT32 = new UInt32() {
+    static final UInt32 UINT32 = new UInt32() {
         public Typedef getDerived() { return null; }
         public boolean evaluate(Long value) { return value != null && value >= MIN && value <= MAX; }
         public Long getMax() { return MAX; }
@@ -179,11 +159,11 @@ final class Metadata {
         public Range getEffectiveRange() { return null; }
         public ValidatorResult setRange(Range range) { throw readOnly(); }
     };
-    private static final YangBoolean BOOLEAN = new YangBoolean() {
+    static final YangBoolean BOOLEAN = new YangBoolean() {
         public Typedef getDerived() { return null; }
         public boolean evaluate(Boolean value) { return true; }
     };
-    private static final YangString STRING = new YangString() {
+    static final YangString STRING = new YangString() {
         public Typedef getDerived() { return null; }
         public boolean evaluate(String value) { return value != null; }
         public Length getLength() { return null; }

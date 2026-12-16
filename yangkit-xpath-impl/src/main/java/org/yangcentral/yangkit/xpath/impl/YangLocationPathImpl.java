@@ -12,6 +12,7 @@ import org.yangcentral.yangkit.common.api.exception.Severity;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.data.api.model.YangData;
 import org.yangcentral.yangkit.model.api.stmt.Module;
+import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.util.ModelUtil;
 import org.yangcentral.yangkit.xpath.YangContextSupport;
@@ -77,6 +78,9 @@ public abstract class YangLocationPathImpl implements YangLocationPath {
       }
 
       if (!(parent instanceof VirtualSchemaNode) && !(parent instanceof Case) && !(parent instanceof Choice) && !(parent instanceof Input) && !(parent instanceof Output)) {
+         if (parent instanceof YangSchemaContext) {
+            return new YangXPathRoot(current);
+         }
          if (parent instanceof Module) {
             return new YangXPathRoot((Module)parent);
          } else {
@@ -89,6 +93,7 @@ public abstract class YangLocationPathImpl implements YangLocationPath {
 
    public static YangXPathRoot getXPathSchemaRoot(SchemaNode context) {
       SchemaNodeContainer schemaRoot = context.getSchemaTreeRoot();
+      if (schemaRoot instanceof YangSchemaContext) return new YangXPathRoot(context);
       return schemaRoot instanceof Module ? new YangXPathRoot((Module)schemaRoot) : new YangXPathRoot((SchemaNode)schemaRoot);
    }
 

@@ -209,10 +209,8 @@ class ReadOnlySchemaTest {
 
     @Test
     void unsupportedInputsAreDistinctFromInvalidModels() {
-        for (String body : new String[]{"leaf-list entries {type string;}",
-                ADAPTER + "container a {uses adapter {refine request/url {mandatory true;}}}",
-                "leaf x {type string; when 'true()';}", "leaf id { type int32; }",
-                "leaf id {type string {length '1..5';}}", "container c {must 'true()';}"}) {
+        for (String body : new String[]{"anydata payload;",
+                "leaf id { type binary; }", "container c {grouping local {leaf id {type string;}}}"}) {
             assertEquals(UNSUPPORTED, assertThrows(SchemaCompilationException.class,
                     () -> compile(body)).getReason(), body);
         }

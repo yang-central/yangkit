@@ -17,17 +17,18 @@ final class ListView extends CompositeView implements YangList {
         super(d, owner, original);
         Declaration k = d.find(KEY);
         key = k == null ? null : new KeyView(k, this);
-        if (scope() == null && isConfig() && key == null) throw invalid("Missing key at " + getSchemaPath());
         List<Unique> constraints = new ArrayList<>();
         for (Declaration child : d.children) {
             if (child.kind == UNIQUE) constraints.add(new UniqueView(child, this));
         }
         uniques = Collections.unmodifiableList(constraints);
-        MinElements min = getMinElements();
-        MaxElements max = getMaxElements();
-        if (min != null && max != null && !max.isUnbounded() && min.getValue() > max.getValue()) {
-            throw invalid("min-elements exceeds max-elements at " + d.position);
-        }
+    }
+
+    // Resolve against the final mounted tree, including inherited config and augments.
+    void bindConstraints() {
+        if (isConfig() && key == null) throw invalid("Missing key at " + getSchemaPath());
+        if (key != null) key.resolve(this);
+        for (Unique unique : uniques) ((UniqueView) unique).resolve(this);
     }
 
     @Override
@@ -71,14 +72,14 @@ final class ListView extends CompositeView implements YangList {
 
     // These links are local to a mounted list. A grouping declaration has no effective key nodes.
     private abstract static class Constraint extends StatementView {
-        final List<Leaf> leaves;
+        List<Leaf> leaves = Collections.emptyList();
 
         Constraint(Declaration d, ListView list) {
             super(d, list);
-            if (list.scope() != null) {
-                leaves = Collections.emptyList();
-                return;
-            }
+        }
+
+        void resolve(ListView list) {
+            Declaration d = declaration;
             List<Leaf> resolved = new ArrayList<>();
             for (String path : d.argument.trim().split("\\s+")) {
                 DataNode node = list;

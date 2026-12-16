@@ -43,7 +43,11 @@ final class ViewContext extends YangContext {
         }
         return Collections.unmodifiableMap(result);
     }
-    public Map<String, Typedef> getTypedefIdentifierCache() { return Collections.emptyMap(); }
+    public Typedef getTypedef(String name) { return getCurModule().getTypedef(name); }
+    public Map<String, Typedef> getTypedefIdentifierCache() {
+        return getSelf() instanceof ModuleView ? Collections.unmodifiableMap(((ModuleView) getSelf()).typedefs)
+                : Collections.emptyMap();
+    }
     public Map<String, Extension> getExtensionCache() {
         return getSelf() instanceof ModuleView ? Collections.unmodifiableMap(((ModuleView) getSelf()).extensions)
                 : Collections.emptyMap();

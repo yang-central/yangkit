@@ -42,20 +42,25 @@ final class EnumValues implements Enumeration {
         }
     }
 
-    private final StatementView type;
-    EnumValues(StatementView type) { this.type = type; }
-    public Typedef getDerived() { return null; }
+    private final TypeView type;
+    private final Typedef derived;
+    EnumValues(TypeView origin) {
+        type = origin.getBuiltinType();
+        derived = origin.getDerived();
+    }
+    public Typedef getDerived() { return derived; }
     public Integer getHighestValue() { return type.declaration.enumValues.highest; }
     public Integer getEnumActualValue(String name) { return type.declaration.enumValues.numbers.get(name); }
     public boolean evaluate(String value) { return getEnumActualValue(value) != null; }
-    public List<YangEnum> getEnums() {
+    public List<YangEnum> getEnums() { return derived == null ? getEffectiveEnums() : Collections.emptyList(); }
+    public List<YangEnum> getEffectiveEnums() {
         List<YangEnum> result = new ArrayList<>();
         for (Declaration child : type.declaration.children) {
             if (child.kind == ENUM) result.add(new Member(child, type));
         }
         return Collections.unmodifiableList(result);
     }
-    public List<YangEnum> getEffectiveEnums() { return getEnums(); }
+
 
     static final class Member extends EntityView implements YangEnum {
         Member(Declaration d, StatementView parent) { super(d, parent); }
@@ -69,11 +74,11 @@ final class EnumValues implements Enumeration {
         public List<YangStatement> getEffectiveSubStatements() {
             List<YangStatement> result = new ArrayList<>();
             Value value = getValue();
-            if (value == null) {
+            if (value == null && owner instanceof TypeView) {
                 Integer number = owner.declaration.enumValues.numbers.get(getArgStr());
                 value = new Number(Declaration.implicit(VALUE, number.toString()), this);
             }
-            result.add(value);
+            if (value != null) result.add(value);
             appendMetadata(result);
             return Collections.unmodifiableList(result);
         }

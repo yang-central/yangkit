@@ -10,7 +10,7 @@ import java.util.List;
 
 import static org.yangcentral.yangkit.model.impl.readonly.StatementView.readOnly;
 
-/** For this subset the only transparent tree edge is uses. */
+/** Uses and augment retain schema identity but are transparent to data navigation. */
 interface Branch extends SchemaNodeContainer {
     @Override
     default SchemaNode getSchemaNodeChild(QName name) {
@@ -23,10 +23,10 @@ interface Branch extends SchemaNodeContainer {
     @Override
     default DataNode getDataNodeChild(QName name) {
         for (SchemaNode child : getSchemaNodeChildren()) {
-            if (child instanceof Uses) {
-                DataNode nested = ((Uses) child).getDataNodeChild(name);
+            if (child instanceof VirtualSchemaNode || child instanceof Choice || child instanceof Case) {
+                DataNode nested = ((SchemaNodeContainer) child).getDataNodeChild(name);
                 if (nested != null) return nested;
-            } else if (child.getIdentifier().equals(name)) {
+            } else if (child instanceof DataNode && child.getIdentifier().equals(name)) {
                 return (DataNode) child;
             }
         }
@@ -37,24 +37,49 @@ interface Branch extends SchemaNodeContainer {
     default List<DataNode> getDataNodeChildren() {
         List<DataNode> result = new ArrayList<>();
         for (SchemaNode child : getSchemaNodeChildren()) {
-            if (child instanceof Uses) result.addAll(((Uses) child).getDataNodeChildren());
-            else result.add((DataNode) child);
+            if (child instanceof VirtualSchemaNode || child instanceof Choice || child instanceof Case) result.addAll(((SchemaNodeContainer) child).getDataNodeChildren());
+            else if (child instanceof DataNode) result.add((DataNode) child);
         }
         return Collections.unmodifiableList(result);
     }
 
     default List<SchemaNode> getTreeNodeChildren() {
-        return Collections.unmodifiableList(getDataNodeChildren());
+        List<SchemaNode> result = new ArrayList<>();
+        for (SchemaNode node : getSchemaNodeChildren()) {
+            if (node instanceof VirtualSchemaNode || node instanceof Choice || node instanceof Case) result.addAll(((SchemaNodeContainer) node).getTreeNodeChildren());
+            else if (node instanceof TreeNode) result.add(node);
+        }
+        return Collections.unmodifiableList(result);
     }
-    default SchemaNode getTreeNodeChild(QName name) { return getDataNodeChild(name); }
+    default SchemaNode getTreeNodeChild(QName name) {
+        for (SchemaNode node : getSchemaNodeChildren()) {
+            if (node instanceof VirtualSchemaNode || node instanceof Choice || node instanceof Case) {
+                SchemaNode child = ((SchemaNodeContainer) node).getTreeNodeChild(name);
+                if (child != null) return child;
+            } else if (node instanceof TreeNode && node.getIdentifier().equals(name)) return node;
+        }
+        return null;
+    }
     default List<SchemaNode> getEffectiveSchemaNodeChildren(boolean ignoreNamespace) {
-        return getTreeNodeChildren();
+        List<SchemaNode> result = new ArrayList<>();
+        for (SchemaNode node : getSchemaNodeChildren()) {
+            if (!node.isActive()) continue;
+            if (!ignoreNamespace && this instanceof StatementView
+                    && !((StatementView) this).effectiveModule().binding.getUri().equals(node.getIdentifier().getNamespace())) continue;
+            if (node instanceof VirtualSchemaNode) {
+                result.addAll(((SchemaNodeContainer) node).getEffectiveSchemaNodeChildren(ignoreNamespace));
+            } else result.add(node);
+        }
+        return Collections.unmodifiableList(result);
     }
     default SchemaNode getMandatoryDescendant() {
-        for (DataNode node : getDataNodeChildren()) {
-            if ((node instanceof Leaf || node instanceof YangList) && node.isMandatory()) return node;
-            if (node instanceof Container && !((Container) node).isPresence()) {
-                SchemaNode nested = ((Container) node).getMandatoryDescendant();
+        for (SchemaNode node : getSchemaNodeChildren()) {
+            if (!node.isActive()) continue;
+            if (node instanceof MandatorySupport || node instanceof MultiInstancesDataNode) {
+                if (node.isMandatory()) return node;
+            } else if (node instanceof VirtualSchemaNode || node instanceof Case
+                    || (node instanceof Container && !((Container) node).isPresence())) {
+                SchemaNode nested = ((SchemaNodeContainer) node).getMandatoryDescendant();
                 if (nested != null) return nested;
             }
         }
@@ -79,13 +104,23 @@ interface Definitions extends DataDefContainer, TypedefContainer, GroupingDefCon
     default Typedef getTypedef(String name) { return null; }
     default List<Grouping> getGroupings() { return Collections.emptyList(); }
     default Grouping getGrouping(String name) { return null; }
-    default List<Notification> getNotifications() { return Collections.emptyList(); }
-    default Notification getNotification(String name) { return null; }
+    default List<Notification> getNotifications() {
+        return ((StatementView) this).declared(Notification.class, org.yangcentral.yangkit.base.YangBuiltinKeyword.NOTIFICATION);
+    }
+    default Notification getNotification(String name) {
+        for (Notification n : getNotifications()) if (n.getArgStr().equals(name)) return n;
+        return null;
+    }
     default ValidatorResult addNotification(Notification notification) { throw readOnly(); }
 }
 
-interface NoActions extends ActionContainer {
-    default List<Action> getActions() { return Collections.emptyList(); }
-    default Action getAction(String name) { return null; }
+interface DeclaredActions extends ActionContainer {
+    default List<Action> getActions() {
+        return ((StatementView) this).declared(Action.class, org.yangcentral.yangkit.base.YangBuiltinKeyword.ACTION);
+    }
+    default Action getAction(String name) {
+        for (Action action : getActions()) if (action.getArgStr().equals(name)) return action;
+        return null;
+    }
     default ValidatorResult addAction(Action action) { throw readOnly(); }
 }

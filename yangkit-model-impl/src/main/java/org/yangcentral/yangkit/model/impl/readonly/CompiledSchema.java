@@ -20,11 +20,14 @@ final class CompiledSchema implements YangSchemaContext, Branch {
     private final Map<String, ModuleView> byName = new LinkedHashMap<>();
     private final Map<String, List<Declaration>> files = new LinkedHashMap<>();
     private final List<ValidatorRecord<?, ?>> warnings = new ArrayList<>();
+    private final Map<TypedDataNode, Map<Declaration, TypedDataNode>> targets = new IdentityHashMap<>();
+    final Modifiers modifiers = new Modifiers();
+    private Bindings binding;
     private final List<SchemaNode> roots = new ArrayList<>();
     private final List<List<Module>> importOrder = new ArrayList<>();
 
     CompiledSchema(Map<MainModule, Declaration> definitions, Map<String, List<YangElement>> parsedFiles,
-                   ValidatorResult result) {
+                   List<SchemaNode> sourceRoots, ValidatorResult result) {
         for (Map.Entry<MainModule, Declaration> entry : definitions.entrySet()) {
             MainModule parsed = entry.getKey();
             byName.put(parsed.getArgStr(), new ModuleView(this, entry.getValue(), parsed.getOriginalString()));
@@ -55,8 +58,27 @@ final class CompiledSchema implements YangSchemaContext, Branch {
             importOrder.add(Collections.unmodifiableList(level));
         }
         for (ModuleView view : byName.values()) view.bind();
-        for (ModuleView view : byName.values()) roots.addAll(view.getSchemaNodeChildren());
-        SiblingWhen.checkTree(this);
+        // Imports may cause the original grammar builder to visit modules in a
+        // different order from input files. Keep its root enumeration order.
+        Map<SchemaNode, SchemaNode> mounted = new IdentityHashMap<>();
+        for (MainModule parsed : definitions.keySet()) {
+            Iterator<SchemaNode> views = byName.get(parsed.getArgStr()).getSchemaNodeChildren().iterator();
+            for (SchemaNode node : parsed.getSchemaNodeChildren()) {
+                if (!views.hasNext()) throw DeclarationContext.invalid("Inconsistent module roots");
+                mounted.put(node, views.next());
+            }
+            if (views.hasNext()) throw DeclarationContext.invalid("Missing module roots");
+        }
+        for (SchemaNode source : sourceRoots) {
+            SchemaNode view = mounted.get(source);
+            if (view == null) throw DeclarationContext.invalid("Unmapped schema root");
+            roots.add(view);
+        }
+        modifiers.apply();
+        for (ModuleView view : byName.values()) view.finish();
+        binding = new Bindings(this, targets);
+        binding.check();
+        binding = null;
         if (result.getRecords() == null) return;
         for (ValidatorRecord<?, ?> record : result.getRecords()) {
             // Never keep a warning's parser statement (and thereby the entire build graph).
@@ -73,6 +95,18 @@ final class CompiledSchema implements YangSchemaContext, Branch {
             copy.setErrorMessage(record.getErrorMsg());
             warnings.add(copy.build());
         }
+    }
+
+    void checkWhen(NodeView node) {
+        if (binding != null) binding.when(node);
+    }
+
+    void addWarnings(ValidatorResult result) {
+        if (result.getRecords() != null) warnings.addAll(result.getRecords());
+    }
+
+    TypedDataNode target(TypedDataNode site, Declaration declaration) {
+        return targets.getOrDefault(site, Collections.emptyMap()).get(declaration);
     }
 
     private YangStatement locate(YangStatement original) {

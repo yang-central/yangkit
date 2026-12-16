@@ -47,12 +47,21 @@ abstract class StatementView implements YangStatement {
         return original == null ? null : original.child(declaration);
     }
 
+    final <T> List<T> declared(Class<T> type, YangBuiltinKeyword keyword) {
+        if (declaration.find(keyword) == null) return Collections.emptyList();
+        List<T> result = new ArrayList<>();
+        for (Declaration d : declaration.children) if (d.kind == keyword) result.add(type.cast(child(d)));
+        return Collections.unmodifiableList(result);
+    }
+
     StatementView child(Declaration child) {
         return child.extensionKeyword != null ? new UnknownView(child, this) : Metadata.create(child, this);
     }
 
+    Declaration find(YangBuiltinKeyword keyword) { return declaration.find(keyword); }
+
     final StatementView field(YangBuiltinKeyword keyword) {
-        Declaration child = declaration.find(keyword);
+        Declaration child = find(keyword);
         return child == null ? null : child(child);
     }
 

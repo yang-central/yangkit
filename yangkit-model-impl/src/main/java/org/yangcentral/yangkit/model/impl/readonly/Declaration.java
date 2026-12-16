@@ -20,7 +20,9 @@ final class Declaration {
     final boolean blockComment;
     final String extensionKeyword;
     final boolean hasExtensions;
+    final boolean containsExtensions;
     final EnumValues.Table enumValues;
+    final Bounds.Regex regex;
 
     private Declaration(YangBuiltinKeyword kind, String argument, Position position,
                         List<Declaration> children, boolean blockComment, String extensionKeyword) {
@@ -28,10 +30,13 @@ final class Declaration {
         boolean extensions = false;
         for (Declaration child : children) extensions |= child.extensionKeyword != null;
         hasExtensions = extensions;
+        for (Declaration child : children) extensions |= child.containsExtensions;
+        containsExtensions = extensions;
         this.kind = kind;
         this.argument = argument;
         this.position = position;
         this.children = children;
+        regex = kind == PATTERN ? new Bounds.Regex(this) : null;
         enumValues = kind == TYPE && "enumeration".equals(argument) ? new EnumValues.Table(this) : null;
         this.blockComment = blockComment;
     }
@@ -47,6 +52,10 @@ final class Declaration {
     static final Declaration MAX_UNBOUNDED = implicit(MAXELEMENTS, "unbounded");
     static final Declaration SYSTEM = implicit(ORDEREDBY, "system");
     static final Declaration YIN_FALSE = implicit(YINELEMENT, "false");
+
+    static Declaration shortCase(Declaration child) {
+        return new Declaration(CASE, child.argument, child.position, Collections.singletonList(child), false, null);
+    }
 
     static Declaration implicit(YangBuiltinKeyword kind, String value) {
         return new Declaration(kind, value, null, Collections.emptyList(), false, null);
@@ -65,7 +74,7 @@ final class Declaration {
             YangUnknown unknown = (YangUnknown) element;
             List<Declaration> children = new ArrayList<>();
             for (YangElement child : unknown.getSubElements()) {
-                if (!(child instanceof YangUnknown || child instanceof YangComment)) {
+                if (!(child instanceof YangUnknown || child instanceof YangComment || child instanceof org.yangcentral.yangkit.model.api.stmt.type.YangEnum)) {
                     throw unsupported("Built-in inside extension at " + child.getElementPosition());
                 }
                 children.add(capture(child));
@@ -82,6 +91,7 @@ final class Declaration {
         if (keyword == null) {
             throw unsupported("Unknown keyword at " + element.getElementPosition());
         }
+        if (arg == null && (keyword == INPUT || keyword == OUTPUT)) arg = keyword.getKeyword();
         if (arg == null) throw invalid("Missing argument for " + keyword.getKeyword() + " at " + element.getElementPosition());
         switch (keyword) {
             case GROUPING:
@@ -89,24 +99,34 @@ final class Declaration {
                     throw unsupported("Local grouping " + arg);
                 }
                 break;
-            case USES: case LIST: case KEY: case UNIQUE: case ORDEREDBY: case MINELEMENTS: case MAXELEMENTS:
+            case USES: case LIST: case KEY: case UNIQUE: case ORDEREDBY:
             case ENUM: case VALUE: case IMPORT: case REVISIONDATE: case EXTENSION: case ARGUMENT:
                 break;
-            case WHEN:
-                if (!(statement.getParentStatement() instanceof Leaf) || !SiblingWhen.supports(arg)) {
-                    throw unsupported("Only leaf when with sibling equality at " + element.getElementPosition());
+            case MINELEMENTS: case MAXELEMENTS:
+                if (keyword == MAXELEMENTS && "unbounded".equals(arg)) break;
+                try {
+                    int limit = Integer.parseInt(arg);
+                    if (limit < 0 || (limit == 0 && keyword == MAXELEMENTS)) throw new NumberFormatException();
+                } catch (NumberFormatException e) {
+                    throw invalid("Invalid element limit at " + element.getElementPosition());
                 }
                 break;
+            case TYPEDEF:
+                if (!(statement.getParentStatement() instanceof MainModule)) throw unsupported("Local typedef " + arg);
+                break;
+            case CHOICE: case CASE: case WHEN: case MUST: case LEAFLIST: case PATH:
+            case LENGTH: case PATTERN: case RANGE: case ERRORAPPTAG: case ERRORMESSAGE:
+            case AUGMENT: case REFINE: case DEVIATION: case DEVIATE:
+            case ACTION: case RPC: case INPUT: case OUTPUT: case NOTIFICATION:
+                break;
             case TYPE:
-                if (!"string".equals(arg) && !"boolean".equals(arg)
-                        && !"enumeration".equals(arg) && !"uint32".equals(arg)) {
-                    throw unsupported("Type " + arg + " at " + element.getElementPosition());
-                }
+                if (org.yangcentral.yangkit.model.api.restriction.BuiltinType.getBuiltinType(arg) != null
+                        && !TypeView.supports(arg)) throw unsupported("Type " + arg + " at " + element.getElementPosition());
                 break;
             case MODULE: case NAMESPACE: case PREFIX: case YANGVERSION: case REVISION:
             case CONTAINER: case LEAF: case DESCRIPTION: case REFERENCE: case STATUS:
                 break;
-            case MANDATORY: case CONFIG: case YINELEMENT:
+            case REQUIREINSTANCE: case MANDATORY: case CONFIG: case YINELEMENT:
                 requireBoolean(arg, element.getElementPosition());
                 break;
             case DEFAULT: case PRESENCE: case UNITS:
@@ -127,7 +147,7 @@ final class Declaration {
         if (keyword == TYPE && result.find(ENUM) != null && result.enumValues == null) {
             throw invalid("enum on non-enumeration type at " + result.position);
         }
-        if (keyword == LEAF) result.checkLeaf();
+        if (keyword == LEAF || keyword == LEAFLIST || keyword == TYPEDEF) result.checkLeaf();
         return result;
     }
 
@@ -164,7 +184,8 @@ final class Declaration {
     boolean isComment() { return kind == null && extensionKeyword == null; }
 
     boolean isNode() {
-        return kind == CONTAINER || kind == LIST || kind == LEAF || kind == USES;
+        return kind == CONTAINER || kind == LIST || kind == LEAF || kind == LEAFLIST || kind == USES
+                || kind == CHOICE || kind == CASE || kind == ACTION || kind == NOTIFICATION || kind == RPC;
     }
 
     YangComment comment() {

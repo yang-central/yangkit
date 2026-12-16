@@ -1,5 +1,6 @@
 package org.yangcentral.yangkit.model.impl.stmt;
 
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
 import org.yangcentral.yangkit.base.*;
 import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
@@ -155,7 +156,9 @@ public class RefineImpl extends YangStatementImpl implements Refine {
 
    protected ValidatorResult buildSelf(BuildPhase phase) {
       ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder(super.buildSelf(phase));
-      if (Objects.requireNonNull(phase) == BuildPhase.SCHEMA_BUILD) {
+      // The read-only binder applies this refine after the target use is mounted.
+      if (Objects.requireNonNull(phase) == BuildPhase.SCHEMA_BUILD
+              && !(getContext().getSchemaContext() instanceof DeclarationContext)) {
          this.mustSupport.setContextNode(XPathUtil.getXPathContextNode(this.targetNode));
          if (this.description != null) {
 //               YangStatement candidate = description.clone();

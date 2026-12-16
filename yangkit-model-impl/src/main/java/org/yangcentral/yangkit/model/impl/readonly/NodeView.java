@@ -1,5 +1,6 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
+import org.yangcentral.yangkit.base.YangBuiltinKeyword;
 import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.model.api.schema.SchemaPath;
@@ -13,10 +14,27 @@ import java.util.*;
 import static org.yangcentral.yangkit.base.YangBuiltinKeyword.*;
 import static org.yangcentral.yangkit.model.impl.readonly.DeclarationContext.invalid;
 
-abstract class NodeView extends EntityView implements DataDefinition {
+abstract class NodeView extends EntityView implements SchemaNode {
     // Points to the declaration-side node, never to a sibling mount.
     final NodeView original;
     private final QName identifier;
+    private boolean deviated;
+    private boolean disabled;
+    private Map<YangBuiltinKeyword, Declaration> replacements;
+
+    @Override
+    Declaration find(YangBuiltinKeyword keyword) {
+        if (replacements != null && replacements.containsKey(keyword)) return replacements.get(keyword);
+        return declaration.find(keyword);
+    }
+    void patch(Declaration d, boolean delete, boolean deviation) {
+        if (replacements == null) replacements = new EnumMap<>(YangBuiltinKeyword.class);
+        deviated |= deviation;
+        replacements.put(d.kind, delete ? null : d);
+    }
+    void markDeviated() { deviated = true; }
+    void disable() { disabled = true; deviated = true; }
+
 
     // QName exposes setPrefix. Shared path components must reject this mutation.
     static final class BoundName extends QName {
@@ -38,6 +56,12 @@ abstract class NodeView extends EntityView implements DataDefinition {
 
     @Override
     ModuleView module() { return original == null ? owner.module() : original.module(); }
+
+    static <T> List<T> select(NodeView[] nodes, Class<T> kind) {
+        List<T> result = new ArrayList<>();
+        for (NodeView node : nodes) if (kind.isInstance(node)) result.add(kind.cast(node));
+        return Collections.unmodifiableList(result);
+    }
 
     static NodeView[] bind(StatementView parent, NodeView[] originals) {
         List<NodeView> nodes = new ArrayList<>();
@@ -72,7 +96,13 @@ abstract class NodeView extends EntityView implements DataDefinition {
 
     private static NodeView create(Declaration d, StatementView parent, NodeView original) {
         switch (d.kind) {
+            case CHOICE: return new ChoiceView(d, parent, (ChoiceView) original);
+            case CASE: return new CaseView(d, parent, (CaseView) original, false);
+            case ACTION: return new ActionView(d, parent, original);
+            case RPC: return new RpcView(d, parent, original);
+            case NOTIFICATION: return new NotificationView(d, parent, original);
             case CONTAINER: return new ContainerView(d, parent, (ContainerView) original);
+            case LEAFLIST: return new LeafListView(d, parent, original);
             case LEAF: return new LeafView(d, parent, original);
             case LIST: return new ListView(d, parent, (ListView) original);
             case USES: return new UsesView(d, parent, (UsesView) original);
@@ -97,30 +127,48 @@ abstract class NodeView extends EntityView implements DataDefinition {
     }
     public SchemaNodeContainer getClosestAncestorNode() {
         SchemaNodeContainer parent = getParentSchemaNode();
-        return parent instanceof Uses ? ((Uses) parent).getClosestAncestorNode() : parent;
+        if (parent instanceof SchemaNode && !(parent instanceof DataNode)
+                && !(parent instanceof Operation) && !(parent instanceof Notification)) {
+            return ((SchemaNode) parent).getClosestAncestorNode();
+        }
+        return parent;
     }
-    public SchemaNodeContainer getSchemaTreeRoot() { return module().schema; }
-    public SchemaTreeType getSchemaTreeType() { return SchemaTreeType.DATATREE; }
+    public SchemaNodeContainer getSchemaTreeRoot() {
+        SchemaNodeContainer parent = getParentSchemaNode();
+        if (parent == null || parent instanceof ModuleView) return module().schema;
+        if (parent.isSchemaTreeRoot()) return parent;
+        return parent instanceof SchemaNode ? ((SchemaNode) parent).getSchemaTreeRoot() : module().schema;
+    }
+    public SchemaTreeType getSchemaTreeType() {
+        SchemaNodeContainer parent = getParentSchemaNode();
+        return parent instanceof SchemaNode ? ((SchemaNode) parent).getSchemaTreeType() : SchemaTreeType.DATATREE;
+    }
     public SchemaPath.Absolute getSchemaPath() {
-        SchemaNodeContainer parent = getClosestAncestorNode();
+        SchemaNodeContainer parent = getParentSchemaNode();
+        while (parent instanceof VirtualSchemaNode) parent = ((SchemaNode) parent).getParentSchemaNode();
         if (parent instanceof CompositeView) {
             return new AbsoluteSchemaPath(((CompositeView) parent).prefix, identifier);
         }
+        if (parent instanceof SchemaNode) return new AbsoluteSchemaPath(((SchemaNode) parent).getSchemaPath(), identifier);
         AbsoluteSchemaPath root = new AbsoluteSchemaPath();
         root.addStep(identifier);
         return root;
     }
-    // Features and deviations are rejected before binding in this subset.
-    public boolean isActive() { return true; }
+    public boolean isActive() { return supported(); }
     public boolean isAncestorNode(SchemaNode ancestor) {
-        for (StatementView p = owner; p != null; p = p.owner) {
+        for (SchemaNodeContainer p = getParentSchemaNode(); p instanceof SchemaNode;
+             p = ((SchemaNode) p).getParentSchemaNode()) {
             if (p == ancestor) return true;
         }
         return false;
     }
     public boolean isConfig() { return !(owner instanceof NodeView) || ((NodeView) owner).isConfig(); }
-    public boolean supported() { return true; }
-    public boolean isDeviated() { return false; }
+    public boolean supported() { return !disabled; }
+    void inheritSupport() {
+        SchemaNodeContainer parent = getParentSchemaNode();
+        if (parent instanceof SchemaNode && !((SchemaNode) parent).supported()) disabled = true;
+    }
+    public boolean isDeviated() { return deviated; }
     public boolean isMandatory() { return ((Branch) this).getMandatoryDescendant() != null; }
     public boolean hasDefault() {
         for (SchemaNode child : ((Branch) this).getSchemaNodeChildren()) {
@@ -140,7 +188,10 @@ abstract class NodeView extends EntityView implements DataDefinition {
         super.appendMetadata(result);
     }
     public void setWhen(When when) { throw readOnly(); }
-    public ValidatorResult validateWhen() { return validate(); }
+    public ValidatorResult validateWhen() {
+        module().schema.checkWhen(this);
+        return validate();
+    }
     public List<IfFeature> getIfFeatures() { return Collections.emptyList(); }
     public IfFeature getIfFeature(String name) { return null; }
     public boolean evaluateFeatures() { return true; }
@@ -166,13 +217,19 @@ final class UsesView extends NodeView implements Uses, Branch {
         if (lexical) grouping.recordUse(this);
         // A use inside a grouping declaration is an edge, not a second expanded tree.
         nodes = scope() == null ? bind(this, grouping.nodes) : new NodeView[0];
+        module().schema.modifiers.collect(this);
+    }
+
+    @Override StatementView child(Declaration child) {
+        if (child.kind == AUGMENT || child.kind == REFINE) return module().schema.modifiers.get(this, child);
+        return super.child(child);
     }
 
     public SchemaPath.Absolute getSchemaPath() { throw new IllegalArgumentException("no schema path"); }
     public Grouping getRefGrouping() { return grouping; }
     public YangStatement getReferenceStatement() { return grouping; }
-    public List<Refine> getRefines() { return Collections.emptyList(); }
-    public List<Augment> getAugments() { return Collections.emptyList(); }
+    public List<Refine> getRefines() { return module().schema.modifiers.list(this, Refine.class); }
+    public List<Augment> getAugments() { return module().schema.modifiers.list(this, Augment.class); }
     public List<SchemaNode> getSchemaNodeChildren() { return Collections.unmodifiableList(Arrays.asList(nodes)); }
     public List<YangStatement> getEffectiveSubStatements() {
         List<YangStatement> result = new ArrayList<>(getEffectiveSchemaNodeChildren());
@@ -182,11 +239,14 @@ final class UsesView extends NodeView implements Uses, Branch {
 }
 
 abstract class DataView extends NodeView implements DataNode {
-    private final boolean config;
+    private boolean config;
 
     DataView(Declaration d, StatementView owner, NodeView original) {
         super(d, owner, original);
-        Declaration explicit = d.find(CONFIG);
+        refreshConfig();
+    }
+    void refreshConfig() {
+        Declaration explicit = find(CONFIG);
         boolean inherited = super.isConfig();
         config = explicit == null ? inherited : Boolean.parseBoolean(explicit.argument);
         if (config && !inherited) {
@@ -196,9 +256,12 @@ abstract class DataView extends NodeView implements DataNode {
     public Config getConfig() { return (Config) field(CONFIG); }
     public boolean isConfig() { return config; }
     public void setConfig(Config config) { throw readOnly(); }
-    public List<Must> getMusts() { return Collections.emptyList(); }
+    public List<Must> getMusts() { return module().schema.modifiers.musts(this); }
     public Must getMust(int index) { return getMusts().get(index); }
-    public Must getMust(String condition) { return null; }
+    public Must getMust(String condition) {
+        for (Must must : getMusts()) if (must.getArgStr().equals(condition)) return must;
+        return null;
+    }
     public void setMusts(List<Must> musts) { throw readOnly(); }
     public ValidatorResult addMust(Must must) { throw readOnly(); }
     public void removeMust(String condition) { throw readOnly(); }
@@ -207,15 +270,22 @@ abstract class DataView extends NodeView implements DataNode {
 
     @Override
     void appendMetadata(List<YangStatement> result) {
+        result.addAll(getMusts());
         result.add(effective(isConfig() ? Declaration.CONFIG_TRUE : Declaration.CONFIG_FALSE));
         super.appendMetadata(result);
     }
 }
 
-abstract class CompositeView extends DataView implements ContainerDataNode, Branch, Definitions, NoActions {
+abstract class CompositeView extends DataView implements ContainerDataNode, Branch, Definitions, DeclaredActions {
     private final NodeView[] nodes;
     final SchemaPath.Absolute prefix;
-    private final SchemaNode mandatoryDescendant;
+    private SchemaNode mandatoryDescendant;
+    private List<SchemaNode> expanded;
+    void attach(SchemaNode extra) {
+        if (expanded == null) expanded = new ArrayList<>(Arrays.asList(nodes));
+        expanded.add(extra);
+    }
+    void refreshMandatory() { mandatoryDescendant = Branch.super.getMandatoryDescendant(); }
 
     CompositeView(Declaration d, StatementView owner, CompositeView original) {
         super(d, owner, original);
@@ -229,16 +299,17 @@ abstract class CompositeView extends DataView implements ContainerDataNode, Bran
         return child.isNode() ? lookup(nodes, child) : super.child(child);
     }
     public List<SchemaNode> getSchemaNodeChildren() {
-        return scope() == null ? Collections.unmodifiableList(Arrays.asList(nodes)) : Collections.emptyList();
+        if (scope() != null) return Collections.emptyList();
+        return expanded == null ? Collections.unmodifiableList(Arrays.asList(nodes)) : Collections.unmodifiableList(expanded);
     }
-    public List<DataDefinition> getDataDefChildren() { return Collections.unmodifiableList(Arrays.asList(nodes)); }
+    public List<DataDefinition> getDataDefChildren() { return NodeView.select(nodes, DataDefinition.class); }
     public List<MountPoint> getMountPoints() { return Collections.emptyList(); }
 }
 
 final class ContainerView extends CompositeView implements Container {
     ContainerView(Declaration d, StatementView owner, ContainerView original) { super(d, owner, original); }
     public Presence getPresence() { return (Presence) field(PRESENCE); }
-    public boolean isPresence() { return declaration.find(PRESENCE) != null; }
+    public boolean isPresence() { return find(PRESENCE) != null; }
     public void setPresence(Presence presence) { throw readOnly(); }
     public boolean isMandatory() { return !isPresence() && super.isMandatory(); }
     public List<YangStatement> getEffectiveSubStatements() {
@@ -251,18 +322,24 @@ final class ContainerView extends CompositeView implements Container {
 }
 
 final class LeafView extends DataView implements Leaf {
-    private final boolean mandatory;
+    private boolean mandatory;
 
     LeafView(Declaration d, StatementView owner, NodeView original) {
         super(d, owner, original);
-        Declaration required = d.find(MANDATORY);
+        refreshMandatory();
+    }
+    void refreshMandatory() {
+        Declaration required = find(MANDATORY);
         mandatory = required != null && Boolean.parseBoolean(required.argument);
     }
     public Type getType() { return (Type) field(TYPE); }
     public Units getUnits() { return (Units) field(UNITS); }
     public Default getDefault() { return (Default) field(DEFAULT); }
-    public Default getEffectiveDefault() { return getDefault(); }
-    public boolean hasDefault() { return declaration.find(DEFAULT) != null; }
+    public Default getEffectiveDefault() {
+        if (hasDefault()) return getDefault();
+        return ((TypeView) getType()).inheritedDefault(this);
+    }
+    public boolean hasDefault() { return find(DEFAULT) != null; }
     public Mandatory getMandatory() { return (Mandatory) field(MANDATORY); }
     public boolean isMandatory() { return mandatory; }
     public boolean isKey() {
@@ -277,9 +354,9 @@ final class LeafView extends DataView implements Leaf {
     public List<YangStatement> getEffectiveSubStatements() {
         List<YangStatement> result = new ArrayList<>();
         result.add(effective(Declaration.OPTIONAL));
-        if (hasDefault()) result.add(getDefault());
-        result.add(getType());
-        if (getUnits() != null) result.add(getUnits());
+        Default value = getEffectiveDefault();
+        if (value != null) result.add(value);
+        ((TypeView) getType()).appendTo(result, getUnits());
         appendMetadata(result);
         return Collections.unmodifiableList(result);
     }

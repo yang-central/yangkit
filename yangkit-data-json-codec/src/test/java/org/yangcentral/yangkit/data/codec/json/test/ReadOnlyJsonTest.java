@@ -11,12 +11,53 @@ import org.yangcentral.yangkit.parser.YangYinParser;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReadOnlyJsonTest {
+    @Test
+    void concurrentDocumentsUseLocalReferencesAndExpressions() throws Exception {
+        String yang = "module sites {yang-version 1.1; namespace 'urn:sites'; prefix s;"
+                + "grouping g {leaf id {type string;} leaf ref {type leafref {path '../id';}}"
+                + "leaf-list tags {type string;} leaf count {type uint8; must '. > 0';}"
+                + "leaf extra {type string;when \"../count = 1 or ../count = 2\";}}"
+                + "container a {uses g;} container b {uses g {refine count {must '. > 1';}}}}";
+        YangSchemaContext schema = YangYinParser.compileReadOnly(new ByteArrayInputStream(
+                yang.getBytes(StandardCharsets.UTF_8)), "sites.yang");
+        ObjectMapper mapper = new ObjectMapper();
+        String json = "{'ietf-restconf:data':{'sites:a':{'id':'a','ref':'a','tags':['x','y'],'count':1,'extra':'ok'},"
+                + "'sites:b':{'id':'b','ref':'b','count':2}}}";
+        String[] inputs = {json, json.replace("'ref':'b'", "'ref':'a'"),
+                json.replace("'count':2", "'count':1"), json.replace("'count':1", "'count':3")};
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<Boolean>> results = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                String payload = inputs[i % inputs.length].replace('\'', '"');
+                results.add(pool.submit(() -> {
+                    YangDataDocumentJsonCodec codec = new YangDataDocumentJsonCodec(schema);
+                    JsonNode input = mapper.readTree(payload);
+                    ValidatorResultBuilder errors = new ValidatorResultBuilder();
+                    YangDataDocument doc = codec.deserialize(input, errors);
+                    assertTrue(errors.build().isOk(), errors.build().toString());
+                    if (!doc.validate().isOk()) return false;
+                    assertEquals(input, mapper.readTree(codec.serialize(doc).toString()));
+                    return true;
+                }));
+            }
+            for (int i = 0; i < results.size(); i++) {
+                assertEquals(i % inputs.length == 0, results.get(i).get(10, TimeUnit.SECONDS), "input " + i);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test
     void nestedListValuesAndWhenAreLocalToEachMount() throws Exception {
         Map<String, String> modules = new LinkedHashMap<>();
