@@ -26,7 +26,7 @@ final class SourceIndex {
 
     void bind(Declaration root, String source) {
         if (origins.put(root.position.getSource(), source) != null) {
-            throw DeclarationContext.invalid("Duplicate module " + root.argument + " at " + source);
+            throw DeclarationContext.unsupported("Expected one distinct main module per source");
         }
     }
 

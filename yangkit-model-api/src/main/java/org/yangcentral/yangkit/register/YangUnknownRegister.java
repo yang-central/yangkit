@@ -62,6 +62,7 @@ public class YangUnknownRegister {
 
    public synchronized void unRegister(QName keyword) {
       YangUnknownParserPolicy unknownParserPolicy = this.unknownInfos.remove(keyword);
+      if (unknownParserPolicy == null) return;
       if (unknownParserPolicy.getParentStatements().size() != 0) {
          Iterator parentStatementInfoIterator = unknownParserPolicy.getParentStatements().iterator();
 
@@ -84,7 +85,7 @@ public class YangUnknownRegister {
          YangSpecification.getVersion11Spec().removeStatementDef(unknownParserPolicy.getStatementDef().getKeyword());
          YangSpecification.getVersion1Spec().removeStatementDef(unknownParserPolicy.getStatementDef().getKeyword());
       }
-
+      YangStatementRegister.getInstance().unRegister(keyword, unknownParserPolicy);
    }
 
    public Collection<YangUnknownParserPolicy> getUnknownInfos() {

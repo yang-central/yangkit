@@ -1,7 +1,8 @@
 package org.yangcentral.yangkit.xpath.impl;
 
 import org.jaxen.JaxenException;
-import org.jaxen.SimpleVariableContext;
+import org.jaxen.UnresolvableException;
+import org.jaxen.VariableContext;
 import org.jaxen.expr.Expr;
 import org.jaxen.expr.XPathExpr;
 import org.yangcentral.yangkit.common.api.BuilderFactory;
@@ -30,12 +31,15 @@ public final class CompiledXPath {
 
     /** Lexical module bindings. No schema node, document or current() value. */
     public static final class Bindings {
+        private static final VariableContext NO_VARIABLES = (uri, prefix, name) -> {
+            throw new UnresolvableException("Undefined variable " + name);
+        };
         private final YangContextSupport defaults;
 
         public Bindings(Map<String, String> prefixes, String version) {
             Map<String, String> names = new HashMap<>(prefixes);
             defaults = new YangContextSupport(names::get, YangFunctionContext.getInstance(version),
-                    new SimpleVariableContext(), YangDocumentNavigator.getInstance());
+                    NO_VARIABLES, YangDocumentNavigator.getInstance());
         }
     }
 

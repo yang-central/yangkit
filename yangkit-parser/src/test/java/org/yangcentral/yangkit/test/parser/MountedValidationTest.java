@@ -40,6 +40,37 @@ class MountedValidationTest {
     }
 
     @Test
+    void choiceAugmentRequiresExplicitCaseForUses() throws Exception {
+        String prefix = "grouping g {" + ID + "} container x {choice c {leaf a {type string;}}} "
+                + "augment /s:x/s:c {";
+        invalid(prefix + "uses g;}");
+        assertTrue(compile(prefix + "case custom {uses g;}}").validate().isOk());
+    }
+
+    @Test
+    void selfPrefixedModifiersFollowTheNestedMount() throws Exception {
+        String base = "grouping g {container req {leaf url {type string;}}}"
+                + "grouping h {uses g {refine b:req/b:url {mandatory true;}"
+                + "augment b:req {leaf extra {type string;}}}}";
+        YangSchemaContext context = pair(base, "container site {uses b:h;}");
+        Container site = (Container) context.getDataNodeChildren().get(0);
+        Container req = (Container) site.getDataNodeChildren().get(0);
+        assertTrue(req.getDataNodeChildren().get(0).isMandatory());
+        assertEquals("extra", req.getDataNodeChildren().get(1).getArgStr());
+        assertEquals(site.getIdentifier().getNamespace(), req.getDataNodeChildren().get(1).getIdentifier().getNamespace());
+    }
+
+    @Test
+    void disabledSubtreeKeepsDeclarationReferences() throws Exception {
+        YangSchemaContext schema = pair("typedef t {type string;} container x {leaf id {type union {type t;type int8;}}}",
+                "deviation /b:x {deviate not-supported;}");
+        Typedef type = schema.getModules().get(0).getTypedef("t");
+        assertEquals(1, type.getReferencedBy().size());
+        assertEquals("t", type.getReferencedBy().get(0).getArgStr());
+        assertTrue(schema.validate().getRecords() == null || schema.validate().getRecords().isEmpty());
+    }
+
+    @Test
     void inspectingAndRebindingAnExpressionCannotChangeOtherMounts() throws Exception {
         YangSchemaContext schema = compile("grouping g {leaf x {type string;must '../id';}" + ID
                 + "} container a {uses g;} container b {uses g;}");

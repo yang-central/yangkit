@@ -94,6 +94,12 @@ public class YangStatementRegister {
         generation.incrementAndGet();
     }
 
+    // An extension may have been superseded by a separately registered factory.
+    void unRegister(QName keyword, YangStatementParserPolicy expected) {
+        policyMap.remove(keyword, expected);
+        generation.incrementAndGet();
+    }
+
     public void unRegister(QName keyword) {
         if (policyMap.remove(keyword) != null) generation.incrementAndGet();
     }

@@ -41,6 +41,11 @@ final class ChoiceView extends AlternativeView implements Choice {
         List<NodeView> result = new ArrayList<>();
         for (Declaration d : parent.declaration.children) {
             if (!d.isNode()) continue;
+            // An augment bypasses the choice grammar during declaration parsing.
+            if (d.kind != CASE && d.kind != CONTAINER && d.kind != LEAF && d.kind != LEAFLIST && d.kind != LIST
+                    && !(d.kind == CHOICE && "1.1".equals(parent.module().getEffectiveYangVersion()))) {
+                throw invalid("Invalid shorthand case at " + parent.positionOf(d));
+            }
             CaseView source = originals == null ? null : (CaseView) originals[result.size()];
             Declaration definition = source != null ? source.declaration : d.kind == CASE ? d : Declaration.shortCase(d);
             result.add(new CaseView(definition, parent, source, d.kind != CASE));

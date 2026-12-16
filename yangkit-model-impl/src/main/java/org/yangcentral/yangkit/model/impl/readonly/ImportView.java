@@ -9,6 +9,7 @@ import static org.yangcentral.yangkit.base.YangBuiltinKeyword.*;
 
 final class ImportView extends DescribedView implements Import {
     private final List<YangStatement> users = new ArrayList<>();
+    private Set<YangStatement> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 
     ImportView(Declaration d, ModuleView owner) { super(d, owner); }
     public Prefix getPrefix() { return (Prefix) field(PREFIX); }
@@ -18,7 +19,10 @@ final class ImportView extends DescribedView implements Import {
         return module().schema.getModule(getArgStr(), date == null ? null : date.getArgStr())
                 .map(m -> (MainModule) m);
     }
-    void record(YangStatement statement) { users.add(statement); }
+    void record(YangStatement statement) {
+        if (seen.add(statement)) users.add(statement);
+    }
+    void finish() { seen = null; }
     public List<YangStatement> getReferencedBy() { return Collections.unmodifiableList(users); }
     public void addReference(YangStatement statement) { throw readOnly(); }
     public void delReference(YangStatement statement) { throw readOnly(); }

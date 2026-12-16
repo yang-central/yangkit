@@ -67,6 +67,8 @@ public class YangYinParser {
    /** Reuse detached declarations while resolving every dependency in this invocation. */
    public static YangSchemaContext compileReadOnly(File source, YangSourceRepository repository)
            throws IOException, YangParserException {
+      Objects.requireNonNull(repository, "repository");
+      Objects.requireNonNull(source, "source");
       long generation = YangStatementRegister.getInstance().getGeneration();
       DeclarationContext context = new DeclarationContext();
       for (File file : readOnlyFiles(source)) {
@@ -79,6 +81,9 @@ public class YangYinParser {
    /** Read a single UTF-8 YANG stream. As with parse, this method closes the input. */
    public static YangSchemaContext compileReadOnly(InputStream input, String source, YangSourceRepository repository)
            throws IOException, YangParserException {
+      Objects.requireNonNull(repository, "repository");
+      Objects.requireNonNull(input, "input");
+      Objects.requireNonNull(source, "source");
       long generation = YangStatementRegister.getInstance().getGeneration();
       ByteArrayOutputStream bytes = new ByteArrayOutputStream();
       try (InputStream stream = input) {
@@ -94,6 +99,8 @@ public class YangYinParser {
    /** Source names determine diagnostics and parse-result keys, not cache identity. */
    public static YangSchemaContext compileReadOnly(Map<String, String> sources, YangSourceRepository repository)
            throws IOException, YangParserException {
+      Objects.requireNonNull(repository, "repository");
+      Objects.requireNonNull(sources, "sources");
       long generation = YangStatementRegister.getInstance().getGeneration();
       DeclarationContext context = new DeclarationContext();
       for (Map.Entry<String, String> entry : sources.entrySet()) {
@@ -118,6 +125,8 @@ public class YangYinParser {
    /** Load UTF-8 YANG into a fresh editable context. Call validate() as with parse(File). */
    public static YangSchemaContext parseWithRepository(File source, YangSourceRepository repository)
            throws IOException, YangParserException {
+      Objects.requireNonNull(repository, "repository");
+      Objects.requireNonNull(source, "source");
       YangStatementRegister register = YangStatementRegister.getInstance();
       long generation = register.getGeneration();
       YangSchemaContext context = register.getSchemeContextInstance();
@@ -135,7 +144,7 @@ public class YangYinParser {
    }
 
    static DeclarationFile.Input parseDeclaration(InputStream stream, String id, boolean editable) throws IOException, YangParserException {
-      String text = readString(stream, StandardCharsets.UTF_8);
+      String text = readString(stream, true);
       return new DeclarationFile.Input(text, parseYang(text, id), editable);
    }
 
@@ -483,18 +492,17 @@ public class YangYinParser {
       return parse(dir, context);
    }
 
-   private static String readString(InputStream inputStream, Charset charset) throws IOException {
-      BufferedReader br = new BufferedReader(new InputStreamReader(inputStream, charset));
-
-      String temp = null;
-      StringBuffer sb = new StringBuffer();
-
-      for(temp = br.readLine(); temp != null; temp = br.readLine()) {
-         sb.append(temp + "\n");
+   private static String readString(InputStream input, boolean strictUtf8) throws IOException {
+      // CharsetDecoder reports malformed bytes by default. Preserve the
+      // original editable parser's platform charset and replacement behavior.
+      try (BufferedReader reader = new BufferedReader(strictUtf8
+              ? new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder())
+              : new InputStreamReader(input, Charset.defaultCharset()))) {
+         StringBuilder text = new StringBuilder();
+         String line;
+         while ((line = reader.readLine()) != null) text.append(line).append('\n');
+         return text.toString();
       }
-
-      br.close();
-      return sb.toString();
    }
 
    /**
@@ -542,8 +550,7 @@ public class YangYinParser {
 
       String yangString = "";
       if (isYang) {
-         yangString = readString(inputStream, context instanceof DeclarationContext
-                 ? StandardCharsets.UTF_8 : Charset.defaultCharset());
+         yangString = readString(inputStream, context instanceof DeclarationContext);
          yangElements = parseYang(yangString, moduleInfo);
       } else {
          YinParser yinParser = new YinParser(moduleInfo);

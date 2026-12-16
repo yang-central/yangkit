@@ -93,6 +93,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
                         target.record(sources.locate(user, byName));
                     }
                 }
+                target.finish();
             }
         }
         if (result.getRecords() == null) return;

@@ -111,6 +111,9 @@ final class Modifiers {
         for (String step : (relative ? arg : arg.substring(1)).split("/", -1)) {
             int colon = step.indexOf(':');
             ModuleView module = colon < 0 ? view.effectiveModule() : view.module().resolve(step, null);
+            // A grouping's own names acquire the mount namespace. Imported
+            // prefixes and absolute targets keep their lexical bindings.
+            if (relative && module == view.module()) module = view.effectiveModule();
             result.addStep(new QName(module.binding, step.substring(colon + 1)));
         }
         return result;

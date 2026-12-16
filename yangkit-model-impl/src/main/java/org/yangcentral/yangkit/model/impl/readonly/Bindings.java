@@ -130,9 +130,24 @@ final class Bindings {
         }
     }
 
+    // References describe declarations even when a deviation disables a node.
+    // Do not resolve leafrefs or evaluate constraints on the disabled subtree.
+    private void recordReferences(TypeView type) {
+        if (type.isDerivedType()) type.getDerived().record(type);
+        for (Declaration child : type.declaration.children) {
+            if (child.kind == org.yangcentral.yangkit.base.YangBuiltinKeyword.TYPE) {
+                recordReferences(new TypeView(child, type));
+            }
+        }
+    }
+
     private void visit(SchemaNodeContainer parent) {
         for (SchemaNode node : parent.getSchemaNodeChildren()) {
-            if (!node.isActive()) continue;
+            if (!node.isActive()) {
+                if (node instanceof TypedDataNode) recordReferences((TypeView) ((TypedDataNode) node).getType());
+                if (node instanceof SchemaNodeContainer) visit((SchemaNodeContainer) node);
+                continue;
+            }
             when((NodeView) node);
             if (node instanceof MustSupport) {
                 for (Must must : ((MustSupport) node).getMusts()) {

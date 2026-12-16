@@ -14,6 +14,8 @@ import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.model.impl.stmt.DefaultYangUnknown;
 import org.yangcentral.yangkit.register.YangStatementParserPolicy;
 import org.yangcentral.yangkit.register.YangStatementRegister;
+import org.yangcentral.yangkit.register.YangUnknownRegister;
+import java.nio.charset.CharacterCodingException;
 import org.yangcentral.yangkit.parser.YangParserException;
 import org.yangcentral.yangkit.parser.YangSourceRepository;
 import org.yangcentral.yangkit.parser.YangYinParser;
@@ -180,6 +182,58 @@ class YangSourceRepositoryTest {
         Files.write(file, MODEL.replace("container palette", "feature f;container palette").getBytes(StandardCharsets.UTF_8));
         assertTrue(YangYinParser.parseWithRepository(dir.toFile(), repo).validate().isOk());
         assertThrows(SchemaCompilationException.class, () -> YangYinParser.compileReadOnly(file.toFile(), repo));
+    }
+
+    @Test
+    void unregisterExtensionRestoresGenericParsing() throws Exception {
+        YangSourceRepository repo = repository();
+        String source = MODEL.replace("container palette", "extension tag; c:tag; container palette");
+        YangUnknownRegister extensions = YangUnknownRegister.getInstance();
+        YangStatementRegister factories = YangStatementRegister.getInstance();
+        QName name = new QName(java.net.URI.create("urn:colors"), "tag");
+        load(repo, "before", source);
+        assertTrue(extensions.register(name, DefaultYangUnknown.class));
+        long generation = factories.getGeneration();
+        try {
+            assertThrows(SchemaCompilationException.class, () -> load(repo, "during", source));
+        } finally {
+            extensions.unRegister(name);
+        }
+        assertNull(factories.getStatementParserPolicy(name));
+        assertTrue(factories.getGeneration() > generation);
+        extensions.unRegister(name);
+        load(repo, "after", source);
+        assertEquals(3, repo.stats().loads);
+    }
+
+    @Test
+    void malformedBytesNeverEnterTheRepository(@TempDir Path dir) throws Exception {
+        YangSourceRepository repo = repository();
+        Path file = dir.resolve("invalid.yang");
+        byte[] bytes = MODEL.replace("颜色", "é").getBytes(StandardCharsets.ISO_8859_1);
+        Files.write(file, bytes);
+        assertThrows(CharacterCodingException.class, () -> YangYinParser.compileReadOnly(file.toFile()));
+        assertThrows(CharacterCodingException.class, () -> YangYinParser.compileReadOnly(file.toFile(), repo));
+        assertThrows(CharacterCodingException.class, () -> YangYinParser.parseWithRepository(dir.toFile(), repo));
+        assertEquals(0, repo.stats().entries);
+        assertEquals(2, repo.stats().failures);
+        ByteArrayInputStream input = new ByteArrayInputStream(bytes);
+        assertThrows(NullPointerException.class, () -> YangYinParser.compileReadOnly(input, "bad", null));
+        assertEquals(bytes.length, input.available());
+    }
+
+    @Test
+    void duplicateFilesHaveSameReasonOnBothPaths() {
+        YangSourceRepository repo = repository();
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put("one", MODEL);
+        for (String copy : Arrays.asList(MODEL, MODEL + " ")) {
+            files.put("two", copy);
+            assertEquals(SchemaCompilationException.Reason.UNSUPPORTED, assertThrows(SchemaCompilationException.class,
+                    () -> YangYinParser.compileReadOnly(files)).getReason());
+            assertEquals(SchemaCompilationException.Reason.UNSUPPORTED, assertThrows(SchemaCompilationException.class,
+                    () -> YangYinParser.compileReadOnly(files, repo)).getReason());
+        }
     }
 
     @Test
