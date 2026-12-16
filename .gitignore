@@ -26,3 +26,6 @@ target/
 *.log
 
 .DS_Store
+
+# Local schema benchmark archives
+/yangkit-examples/src/main/resources/**/*.zip
