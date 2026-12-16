@@ -40,7 +40,7 @@ include containers, lists, leaf-lists, choices, RPCs, actions, notifications,
 module-level typedefs, integers, strings, booleans, enumerations, unions and
 leafrefs. Mounted views resolve relative paths, defaults, list keys, XPath
 constraints, generic extension metadata and a subset of schema modifications.
-A context keeps one private evaluation tree per XPath declaration. Mounted
+Each compiled XPath declaration encapsulates its evaluation tree. Mounted
 views bind it to the current node. Each evaluation has its own document state.
 Callers may retain node references and obtain metadata on demand.
 
@@ -52,6 +52,45 @@ raise `SchemaCompilationException` with reason `UNSUPPORTED`. No automatic
 fallback occurs. Use the existing `parse` methods for editable models and the
 full language. [Sections 9.7 and 9.8 of the design](../docs/design/schema-memory.md)
 describe coverage, measurements and pending UI integration.
+
+### Reusing YANG sources across contexts (M4)
+
+Create one `org.yangcentral.yangkit.parser.YangSourceRepository` per service or
+trusted group of models. Pass the same instance to each load. For example,
+these limits allow 128 retained files and an estimated 64 MiB.
+
+```java
+YangSourceRepository sources = new YangSourceRepository(128, 64L << 20);
+YangSchemaContext a = YangYinParser.compileReadOnly(new File("vendor-a"), sources);
+YangSchemaContext b = YangYinParser.compileReadOnly(new File("vendor-b"), sources);
+YangSourceRepository.Stats stats = sources.stats();
+```
+
+The read-only overloads accept a file, directory, map, or a stream followed by a
+source name and repository. The stream is closed. Use the editable API explicitly
+when you need the ordinary model, including features and mutable statements.
+
+```java
+YangSchemaContext editable = YangYinParser.parseWithRepository(new File("models"), sources);
+ValidatorResult result = editable.validate();
+```
+
+Both profiles accept UTF-8 YANG with one module per file and have separate
+cache keys. The editable loader also accepts submodules. It still builds a full
+mutable tree per context. Keep using the original parser for YIN, other encodings
+and custom statement factories. Existing entry points do not use a repository.
+
+Each request reads the input bytes. Matching contents share detached syntax and
+normalized text across paths. The read-only profile also shares compiled
+declarations. Each load binds imports, mounts, diagnostics and paths independently.
+Do not change parser registrations during a load.
+
+Check `stats.hits`, `stats.loads`, `stats.joins`, `stats.failures` and
+`stats.evictions` over time. A zero limit disables retention. `sources.clear()`
+drops retained entries and detaches pending loads. Counters and live contexts
+survive clearing. Neither capacity limit bounds live contexts or simultaneous
+builds. Caching helps most when many devices use the same files.
+[Section 9.9 of the design](../docs/design/schema-memory.md) includes sizing and concurrency measurements.
 
 Keep benchmark ZIP files outside the checkout. Pass their absolute path using
 `-Dschema.archive=...` when running the opt-in tests. The examples module
