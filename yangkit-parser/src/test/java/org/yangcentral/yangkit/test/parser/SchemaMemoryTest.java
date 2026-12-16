@@ -1,0 +1,154 @@
+package org.yangcentral.yangkit.test.parser;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.model.api.stmt.*;
+
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.Objects;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Heap sampling is opt-in. CI checks the workload shape without asserting GC timings. */
+class SchemaMemoryTest {
+    private final ArrayList<DataNode> held = new ArrayList<>();
+    private final ArrayList<Object> metadata = new ArrayList<>();
+    private int uses;
+
+    @Test
+    void mountCountsAndUiTraversalAreStable() throws Exception {
+        for (int mounts : new int[]{0, 1, 3}) {
+            YangSchemaContext schema = GroupingFixture.load(3, mounts);
+            verifyShape(schema, 3, mounts);
+            release();
+        }
+    }
+
+    private void verifyShape(YangSchemaContext schema, int sites, int mounts) {
+        countUses(schema);
+        assertEquals(15 * mounts, uses);
+        long first = scan(schema, true);
+        assertEquals(sites + 155 * mounts, held.size());
+        assertEquals(first, scan(schema, false));
+    }
+
+    private void countUses(SchemaNodeContainer parent) {
+        for (SchemaNode node : parent.getSchemaNodeChildren()) {
+            if (node instanceof Uses) {
+                uses++;
+            }
+            if (node instanceof SchemaNodeContainer) {
+                countUses((SchemaNodeContainer) node);
+            }
+        }
+    }
+
+    private long scan(SchemaNodeContainer parent, boolean retain) {
+        long hash = 1;
+        for (DataNode node : parent.getDataNodeChildren()) {
+            if (retain) {
+                held.add(node);
+            }
+            hash = 31 * hash + node.getIdentifier().hashCode();
+            hash = 31 * hash + node.getSchemaPath().getPath().hashCode();
+            hash = 31 * hash + (node.isConfig() ? 1 : 0);
+            hash = 31 * hash + (node.isActive() ? 1 : 0);
+            hash = 31 * hash + (node.isMandatory() ? 1 : 0);
+            hash = 31 * hash + argument(node.getDescription());
+            for (YangUnknown extension : node.getUnknowns()) {
+                hash = 31 * hash + argument(extension);
+                for (YangUnknown text : extension.getUnknowns()) {
+                    hash = 31 * hash + argument(text);
+                }
+            }
+            if (node instanceof TypedDataNode) {
+                Type type = ((TypedDataNode) node).getType();
+                hash = 31 * hash + argument(type);
+                assertNotNull(type.getRestriction());
+            }
+            if (node instanceof Leaf) {
+                hash = 31 * hash + argument(((Leaf) node).getEffectiveDefault());
+            }
+            for (Must must : node.getMusts()) {
+                hash = 31 * hash + argument(must);
+            }
+            if (node instanceof WhenSupport) {
+                hash = 31 * hash + argument(((WhenSupport) node).getWhen());
+            }
+            if (node instanceof SchemaNodeContainer) {
+                hash = 31 * hash + scan((SchemaNodeContainer) node, retain);
+            }
+        }
+        return hash;
+    }
+
+    private static int argument(YangStatement statement) {
+        return statement == null ? 0 : Objects.hashCode(statement.getArgStr());
+    }
+
+    private void release() {
+        held.clear();
+        held.trimToSize();
+        metadata.clear();
+        metadata.trimToSize();
+        uses = 0;
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "schema.memory", matches = "true")
+    void measure() throws Exception {
+        int sites = Integer.getInteger("schema.sites", 167);
+        int mounts = Integer.getInteger("schema.mounts", sites);
+        for (int i = 0; i < 3; i++) {
+            verifyShape(GroupingFixture.load(3, 1), 3, 1);
+            release();
+        }
+        long base = used();
+        measureLiveGraph(sites, mounts, base);
+        release();
+        sample("T5 released", base);
+    }
+
+    private void measureLiveGraph(int sites, int mounts, long base) throws Exception {
+        long start = System.nanoTime();
+        YangSchemaContext schema = GroupingFixture.load(sites, mounts);
+        long build = System.nanoTime() - start;
+        sample("T1 validated", base);
+        countUses(schema);
+        assertEquals(15 * mounts, uses);
+        start = System.nanoTime();
+        long hash = scan(schema, true);
+        long first = System.nanoTime() - start;
+        assertEquals(sites + 155 * mounts, held.size());
+        sample("T2 first traversal", base);
+        start = System.nanoTime();
+        for (int i = 0; i < 10; i++) {
+            assertEquals(hash, scan(schema, false));
+        }
+        long repeat = System.nanoTime() - start;
+        sample("T3 ten more traversals", base);
+        for (DataNode node : held) {
+            metadata.add(node.getContext());
+            metadata.add(node.getSchemaPath().getPath());
+            metadata.addAll(node.getEffectiveSubStatements());
+        }
+        sample("T4 held metadata", base);
+        System.out.printf(Locale.ROOT,
+                "sites=%d mounts=%d uses=%d nodes=%d hash=%016x build=%.2fms first=%.2fms repeatMean=%.2fms%n",
+                sites, mounts, uses, held.size(), hash, build / 1e6, first / 1e6, repeat / 1e7);
+    }
+
+    private static long used() throws InterruptedException {
+        System.gc();
+        Thread.sleep(150);
+        System.gc();
+        Runtime rt = Runtime.getRuntime();
+        return rt.totalMemory() - rt.freeMemory();
+    }
+
+    private static void sample(String stage, long base) throws InterruptedException {
+        System.out.printf(Locale.ROOT, "%s: %.2f MiB%n", stage, (used() - base) / 1048576.0);
+    }
+}

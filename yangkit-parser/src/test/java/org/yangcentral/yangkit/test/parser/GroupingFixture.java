@@ -1,0 +1,60 @@
+package org.yangcentral.yangkit.test.parser;
+
+import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
+import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.parser.YangYinParser;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+
+/** Synthetic two-module fixture. Each mount contributes 155 data nodes and 15 uses. */
+final class GroupingFixture {
+    static final String NS = "urn:example:sites";
+
+    private GroupingFixture() {}
+
+    static YangSchemaContext load(int sites, int mounts) throws Exception {
+        if (mounts < 0 || mounts > sites) {
+            throw new IllegalArgumentException("Expected 0 <= mounts <= sites");
+        }
+        StringBuilder definitions = new StringBuilder(
+                "module definitions { yang-version 1.1; namespace 'urn:example:definitions'; prefix d;\n"
+                + "extension lang { argument language; } extension text { argument label; }\n"
+                + "grouping script { leaf timeout { type uint32; default 30; } }\n"
+                + "grouping operation { container request {\n"
+                + "leaf method { type enumeration { enum get; enum post; } default get; }\n"
+                + "leaf body { when \"../method = 'post'\"; type string; }\n"
+                + "container before { uses script; } container after { uses script; }\n");
+        for (int i = 0; i < 29; i++) {
+            definitions.append("leaf field-").append(i).append(" { type string; description 'Parameter'; ")
+                    .append("d:lang zh { d:text '参数'; } }\n");
+        }
+        definitions.append("} }\n")
+                .append("grouping attributes { leaf id { type string; } leaf mode { type string; } }\n")
+                .append("grouping common { uses attributes; leaf label { type string; } ")
+                .append("leaf target { type string; } leaf enabled { type boolean; } leaf url { type string; } }\n")
+                .append("grouping adapter { list entry { key id; unique mode; uses common;\n");
+        for (String name : new String[]{"create", "update", "delete", "get"}) {
+            definitions.append("container ").append(name).append(" { uses operation; }\n");
+        }
+        definitions.append("} } }");
+        StringBuilder service = new StringBuilder("module sites { yang-version 1.1; namespace '")
+                .append(NS).append("'; prefix s; import definitions { prefix d; }\n");
+        for (int i = 0; i < sites; i++) {
+            service.append("container site-").append(i).append(i < mounts ? " { uses d:adapter; }\n" : " {}\n");
+        }
+        service.append("}");
+        YangSchemaContext context = parse("definitions", definitions.toString(), null);
+        parse("sites", service.toString(), context);
+        ValidatorResult result = context.validate();
+        if (!result.isOk()) {
+            throw new AssertionError(result.toString());
+        }
+        return context;
+    }
+
+    static YangSchemaContext parse(String name, String source, YangSchemaContext context) throws Exception {
+        return YangYinParser.parse(new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)),
+                name + ".yang", context);
+    }
+}
