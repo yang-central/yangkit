@@ -19,6 +19,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class YangXPathEvaluationTest {
     @Test
+    void compiledPlanNeverSharesDocumentOrCallerOverrides() throws Exception {
+        CompiledXPath plan = new CompiledXPath("current()");
+        CompiledXPath.Bindings bindings = new CompiledXPath.Bindings(Collections.emptyMap(), "1.1");
+        CompiledXPath.Bound first = plan.bind(bindings, () -> null);
+        CompiledXPath.Bound other = plan.bind(bindings, () -> null);
+        assertEquals("one", first.evaluate("one", EvaluateType.NEST));
+        assertEquals("two", other.evaluate("two"));
+        assertNotSame(first.getRootExpr(), other.getRootExpr());
+        first.addNamespace("local", "urn:private");
+        assertNull(other.getNamespaceContext().translateNamespacePrefixToUri("local"));
+        assertNull(first.getContextSupport().getContextData());
+        assertEquals(EvaluateType.NORMAL, first.getContextSupport().getEvaluateType());
+        assertEquals("three", first.evaluate("three"));
+        assertNull(first.getContextSupport().getContextData());
+    }
+
+    @Test
     void everyEntryPointBindsItsOwnCurrentNode() throws Exception {
         YangXPathImpl xpath = new YangXPathImpl("current()");
         assertEquals("one", xpath.evaluate("one", EvaluateType.NEST));

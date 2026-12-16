@@ -20,22 +20,22 @@ import static org.yangcentral.yangkit.model.impl.readonly.DeclarationContext.inv
 final class Expressions {
     private Expressions() {}
 
-    static YangXPath create(StatementView expression, SchemaNode node) {
+    static CompiledXPath compile(Declaration d) {
         try {
-            YangXPath xpath = new YangXPathImpl(expression.getArgStr());
-            if (node != null) xpath.setXPathContext(new YangXPathContext(expression.getContext(),
-                    XPathUtil.getXPathContextNode(node), node));
-            return xpath;
+            return new CompiledXPath(d.argument);
         } catch (JaxenException e) {
-            throw invalid("Invalid XPath at " + expression.getElementPosition() + " " + e.getMessage());
+            throw invalid("Invalid XPath at " + d.position + " " + e.getMessage());
         }
+    }
+
+    static YangXPath create(StatementView expression, SchemaNode node) {
+        return expression.declaration.xpath.bind(expression.module().xpathBindings(), () -> node == null ? null
+                : new YangXPathContext(expression.getContext(), XPathUtil.getXPathContextNode(node), node));
     }
 
     static void check(YangXPath expression, int kind) {
         YangXPathContext context = (YangXPathContext) expression.getXPathContext();
-        YangXPathValidator validator = new YangXPathValidator(expression, context,
-                new ValidatorResultBuilderFactory(), kind);
-        ValidatorResult result = validator.visit(expression.getRootExpr(), context.getContextNode());
+        ValidatorResult result = ((CompiledXPath.Bound) expression).validate(new ValidatorResultBuilderFactory(), kind);
         if (!result.isOk()) throw invalid(result.toString());
         NodeView owner = (NodeView) context.getDefineNode();
         owner.module().schema.addWarnings(result);
@@ -127,11 +127,9 @@ final class ReferenceValue implements LeafRef {
         Path path = getEffectivePath();
         if (path == null) throw invalid("Missing leafref path at " + type.getElementPosition());
         YangXPath xpath = path.getXPathExpression();
-        if (!(xpath.getRootExpr() instanceof YangLocationPathImpl)) throw invalid("Invalid leafref " + path);
         Expressions.check(xpath, YangXPathValidator.VALIDATE_TYPE_LEAFREF);
         try {
-            SchemaNode target = ((YangLocationPathImpl) xpath.getRootExpr())
-                    .getTargetSchemaNode((YangXPathContext) xpath.getXPathContext());
+            SchemaNode target = ((CompiledXPath.Bound) xpath).resolvePath();
             if (!(target instanceof TypedDataNode) || (isRequireInstance() && type.site.isConfig() && !target.isConfig())) {
                 throw invalid("Invalid leafref " + path + " at " + type.site.getSchemaPath());
             }

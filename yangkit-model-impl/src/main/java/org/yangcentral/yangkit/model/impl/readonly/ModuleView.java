@@ -7,6 +7,7 @@ import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.model.api.stmt.Module;
 import org.yangcentral.yangkit.model.api.stmt.ext.AugmentStructure;
 import org.yangcentral.yangkit.model.api.stmt.ext.YangStructure;
+import org.yangcentral.yangkit.xpath.impl.CompiledXPath;
 
 import java.net.URI;
 import java.util.*;
@@ -24,6 +25,7 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     private final List<Module> dependencies = new ArrayList<>();
     private final List<Module> dependents = new ArrayList<>();
     private NodeView[] nodes;
+    private CompiledXPath.Bindings xpathBindings;
     private Map<Declaration, QName> names = new IdentityHashMap<>();
 
     ModuleView(CompiledSchema schema, Declaration d, String sourceText) {
@@ -46,13 +48,19 @@ final class ModuleView extends DescribedView implements MainModule, Definitions,
     }
 
     void link() {
+        Map<String, String> prefixes = new LinkedHashMap<>();
+        prefixes.put(getSelfPrefix(), binding.getUri().toString());
         for (ImportView link : imports.values()) {
             ModuleView target = (ModuleView) link.getImport().orElseThrow(() ->
                     DeclarationContext.invalid("Missing import " + link.getArgStr()));
+            prefixes.put(link.getPrefix().getArgStr(), target.binding.getUri().toString());
             dependencies.add(target);
             target.dependents.add(this);
         }
+        xpathBindings = new CompiledXPath.Bindings(prefixes, getEffectiveYangVersion());
     }
+
+    CompiledXPath.Bindings xpathBindings() { return xpathBindings; }
 
     ModuleView resolve(String name, YangStatement reference) {
         int colon = name.indexOf(':');

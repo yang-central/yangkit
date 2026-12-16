@@ -2,7 +2,10 @@ package org.yangcentral.yangkit.xpath.impl;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 import org.jaxen.expr.AdditiveExpr;
 import org.jaxen.expr.BinaryExpr;
@@ -44,6 +47,16 @@ public class YangXPathValidator extends YangXPathBaseVisitor<ValidatorResult, Ob
    public static final int VALIDATE_TYPE_LEAFREF = 2;
    public static final int VALIDATE_TYPE_INSTANCE_IDENTIFIER = 3;
    private int validateType = 0;
+   // Key coverage depends on the mounted list. Never write it back to shared syntax.
+   private Set<LocationPath> incompleteKeys;
+
+   private boolean missingKeys(Expr expr) {
+      if (!(expr instanceof LocationPath) || !((LocationPath) expr).isAbsolute()) return false;
+      if (getYangXPath() instanceof CompiledXPath.Bound) {
+         return incompleteKeys != null && incompleteKeys.contains(expr);
+      }
+      return expr instanceof YangLocationPathImpl && !((YangLocationPathImpl) expr).isStrictPath();
+   }
 
    public YangXPathValidator(YangXPath yangXPath, YangXPathContext context, BuilderFactory<ValidatorResult> builderFactory) {
       super(yangXPath, context, builderFactory);
@@ -526,7 +539,15 @@ public class YangXPathValidator extends YangXPathBaseVisitor<ValidatorResult, Ob
                   List keys = listNode.getKey().getkeyNodes();
                   List predicts = step.getPredicates();
                   if (keys.size() > predicts.size()) {
-                     ((YangLocationPathImpl) expr).setStrictPath(false);
+                     if (getYangXPath() instanceof CompiledXPath.Bound) {
+                        if (incompleteKeys == null) {
+                           incompleteKeys = Collections.newSetFromMap(new IdentityHashMap<>());
+                        }
+                        incompleteKeys.add(expr);
+                     } else {
+                        // Keep the public strict-path flag for editable legacy expressions.
+                        ((YangLocationPathImpl) expr).setStrictPath(false);
+                     }
                   }
                }
 
@@ -541,9 +562,7 @@ public class YangXPathValidator extends YangXPathBaseVisitor<ValidatorResult, Ob
       }
 
       if (this.validateType == VALIDATE_TYPE_INSTANCE_IDENTIFIER
-              && expr.isAbsolute()
-              && expr instanceof YangLocationPathImpl
-              && !((YangLocationPathImpl) expr).isStrictPath()) {
+              && missingKeys(expr)) {
          addMissingPredicatesRecord(builder);
       }
 
@@ -566,10 +585,10 @@ public class YangXPathValidator extends YangXPathBaseVisitor<ValidatorResult, Ob
       builder.merge(father);
       if(this.validateType == VALIDATE_TYPE_MUST || this.validateType == VALIDATE_TYPE_WHEN) {
          if (expr instanceof AdditiveExpr || expr instanceof EqualityExpr || expr instanceof MultiplicativeExpr || expr instanceof RelationalExpr) {
-            if (expr.getLHS() instanceof LocationPath && ((LocationPath) expr.getLHS()).isAbsolute() && !((YangLocationPathImpl) expr.getLHS()).isStrictPath()) {
+            if (missingKeys(expr.getLHS())) {
                 addMissingPredicatesRecord(builder);
             }
-            if (expr.getRHS() instanceof LocationPath && ((LocationPath) expr.getRHS()).isAbsolute() && !((YangLocationPathImpl) expr.getRHS()).isStrictPath()) {
+            if (missingKeys(expr.getRHS())) {
                 addMissingPredicatesRecord(builder);
             }
          }

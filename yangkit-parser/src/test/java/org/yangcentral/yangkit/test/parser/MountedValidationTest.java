@@ -5,8 +5,14 @@ import org.yangcentral.yangkit.common.api.exception.Severity;
 import org.yangcentral.yangkit.model.api.schema.SchemaCompilationException;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.*;
+import org.yangcentral.yangkit.model.impl.schema.SchemaPathImpl;
 import org.yangcentral.yangkit.parser.YangYinParser;
+import org.yangcentral.yangkit.xpath.YangXPath;
+import org.yangcentral.yangkit.xpath.impl.YangLocationPathImpl;
+import org.yangcentral.yangkit.xpath.impl.YangXPathImpl;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -31,6 +37,47 @@ class MountedValidationTest {
     private static void invalid(String body) {
         assertEquals(INVALID_MODEL, assertThrows(SchemaCompilationException.class,
                 () -> compile(body), body).getReason(), body);
+    }
+
+    @Test
+    void inspectingAndRebindingAnExpressionCannotChangeOtherMounts() throws Exception {
+        YangSchemaContext schema = compile("grouping g {leaf x {type string;must '../id';}" + ID
+                + "} container a {uses g;} container b {uses g;}");
+        Leaf a = (Leaf) ((Container) schema.getDataNodeChildren().get(0)).getDataNodeChildren().get(0);
+        Leaf b = (Leaf) ((Container) schema.getDataNodeChildren().get(1)).getDataNodeChildren().get(0);
+        YangXPath first = a.getMust(0).getXPathExpression();
+        YangXPath second = b.getMust(0).getXPathExpression();
+        YangLocationPathImpl inspected = (YangLocationPathImpl) first.getRootExpr();
+        inspected.setStrictPath(false);
+        inspected.getSteps().clear();
+        first.addNamespace("private", "urn:private");
+        assertNull(second.getNamespaceContext().translateNamespacePrefixToUri("private"));
+        assertTrue(((YangLocationPathImpl) second.getRootExpr()).isStrictPath());
+        assertEquals(2, ((YangLocationPathImpl) a.getMust(0).getXPathExpression().getRootExpr()).getSteps().size());
+        assertSame(a, ((YangXPathImpl) first).getXPathContext().getDefineNode());
+        assertSame(b, ((YangXPathImpl) second).getXPathContext().getDefineNode());
+
+        YangXPathImpl rebound = new YangXPathImpl("../id");
+        assertNull(rebound.getNamespaceContext().translateNamespacePrefixToUri("s"));
+        rebound.setXPathContext(second.getXPathContext());
+        assertEquals("urn:sites", rebound.getNamespaceContext().translateNamespacePrefixToUri("s"));
+        first.setXPathContext(second.getXPathContext());
+        assertNull(first.getNamespaceContext().translateNamespacePrefixToUri("private"));
+        assertSame(b, ((YangXPathImpl) first).getXPathContext().getDefineNode());
+    }
+
+    @Test
+    void knownPrefixWithRemovedModuleReportsModelException() throws Exception {
+        String base = "module base {yang-version 1.1;namespace 'urn:b';prefix b;" + ID + "}";
+        String delta = "module delta {yang-version 1.1;namespace 'urn:d';prefix d;import base {prefix b;}}";
+        YangSchemaContext schema = YangYinParser.parse(new ByteArrayInputStream(base.getBytes(StandardCharsets.UTF_8)),
+                "base.yang", null);
+        YangYinParser.parse(new ByteArrayInputStream(delta.getBytes(StandardCharsets.UTF_8)), "delta.yang", schema);
+        assertTrue(schema.validate().isOk());
+        MainModule module = (MainModule) schema.getLatestModule("delta").get();
+        schema.removeModule(schema.getLatestModule("base").get().getModuleId());
+        assertTrue(module.findModuleByPrefix("b").isPresent());
+        assertThrows(ModelException.class, () -> SchemaPathImpl.from(module, module, "/b:id"));
     }
 
     @Test

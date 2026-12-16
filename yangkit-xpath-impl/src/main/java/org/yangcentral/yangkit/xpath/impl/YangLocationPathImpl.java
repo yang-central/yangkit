@@ -156,17 +156,17 @@ public abstract class YangLocationPathImpl implements YangLocationPath {
 
                QName childQName = new QName(namespace, prefix, localName);
                if (!(current instanceof SchemaNodeContainer)) {
-                  throw new ModelException(Severity.WARNING, xPathContext.getDefineNode(), ErrorCode.INVALID_XPATH_TERMIANL_HAS_CHILD.toString(new String[]{"xpath=" + this.simplify().getText(), "nodename=" + ((SchemaNode)current).getIdentifier().getQualifiedName(), "keyword=" + ((SchemaNode)current).getYangKeyword().getLocalName()}));
+                  throw new ModelException(Severity.WARNING, xPathContext.getDefineNode(), ErrorCode.INVALID_XPATH_TERMIANL_HAS_CHILD.toString(new String[]{"xpath=" + this.getText(), "nodename=" + ((SchemaNode)current).getIdentifier().getQualifiedName(), "keyword=" + ((SchemaNode)current).getYangKeyword().getLocalName()}));
                }
 
                SchemaNodeContainer parent = (SchemaNodeContainer)current;
                SchemaNode child = getXPathSchemaChild(parent, childQName);
                if (child == null) {
-                  throw new ModelException(Severity.WARNING, xPathContext.getDefineNode(), ErrorCode.INVALID_XPATH_UNRECOGNIZED_CHILD.toString(new String[]{"xpath=" + this.simplify().getText(), "nodename=" + (!parent.isSchemaTreeRoot() ? ((SchemaNode)current).getIdentifier().getQualifiedName() : "/"), "child=" + childQName.getQualifiedName()}));
+                  throw new ModelException(Severity.WARNING, xPathContext.getDefineNode(), ErrorCode.INVALID_XPATH_UNRECOGNIZED_CHILD.toString(new String[]{"xpath=" + this.getText(), "nodename=" + (!parent.isSchemaTreeRoot() ? ((SchemaNode)current).getIdentifier().getQualifiedName() : "/"), "child=" + childQName.getQualifiedName()}));
                }
 
                if (xPathContext.getDefineNode().isActive() && !child.isActive()) {
-                  throw new ModelException(Severity.WARNING, xPathContext.getDefineNode(), ErrorCode.INVALID_XPATH_INACTIVE_CHILD.toString(new String[]{"xpath=" + this.simplify().getText(), "nodename=" + (!parent.isSchemaTreeRoot() ? ((SchemaNode)current).getIdentifier().getQualifiedName() : "/"), "child=" + childQName.getQualifiedName()}));
+                  throw new ModelException(Severity.WARNING, xPathContext.getDefineNode(), ErrorCode.INVALID_XPATH_INACTIVE_CHILD.toString(new String[]{"xpath=" + this.getText(), "nodename=" + (!parent.isSchemaTreeRoot() ? ((SchemaNode)current).getIdentifier().getQualifiedName() : "/"), "child=" + childQName.getQualifiedName()}));
                }
 
                current = child;

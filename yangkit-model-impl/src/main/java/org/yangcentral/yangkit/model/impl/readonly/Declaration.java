@@ -3,6 +3,7 @@ package org.yangcentral.yangkit.model.impl.readonly;
 import org.yangcentral.yangkit.base.*;
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.model.impl.stmt.DefaultYangUnknown;
+import org.yangcentral.yangkit.xpath.impl.CompiledXPath;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -23,6 +24,7 @@ final class Declaration {
     final boolean containsExtensions;
     final EnumValues.Table enumValues;
     final Bounds.Regex regex;
+    final CompiledXPath xpath;
 
     private Declaration(YangBuiltinKeyword kind, String argument, Position position,
                         List<Declaration> children, boolean blockComment, String extensionKeyword) {
@@ -36,6 +38,7 @@ final class Declaration {
         this.argument = argument;
         this.position = position;
         this.children = children;
+        xpath = kind == WHEN || kind == MUST || kind == PATH ? Expressions.compile(this) : null;
         regex = kind == PATTERN ? new Bounds.Regex(this) : null;
         enumValues = kind == TYPE && "enumeration".equals(argument) ? new EnumValues.Table(this) : null;
         this.blockComment = blockComment;

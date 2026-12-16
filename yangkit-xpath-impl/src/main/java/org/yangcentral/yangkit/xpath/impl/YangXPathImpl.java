@@ -31,7 +31,6 @@ import org.yangcentral.yangkit.xpath.YangXPath;
 import org.yangcentral.yangkit.xpath.YangXPathVisitorContext;
 
 public class YangXPathImpl implements YangXPath {
-   private final String yangVersion = "1";
    private final String exprText;
    private final XPathExpr xpath;
    // Static bindings only. The compiled expression can outlive every document it evaluates.
@@ -39,23 +38,29 @@ public class YangXPathImpl implements YangXPath {
    private final Navigator navigator;
    private YangXPathContext xPathContext;
 
-
    public YangXPathImpl(String xpathExpr) throws JaxenException {
+      this(xpathExpr, parse(xpathExpr));
+   }
+
+   YangXPathImpl(String text, XPathExpr tree) {
+      this.exprText = text;
+      this.xpath = tree;
+      this.navigator = YangDocumentNavigator.getInstance();
+   }
+
+   static XPathExpr parse(String xpathExpr) throws JaxenException {
       try {
          XPathReader reader = XPathReaderFactory.createReader();
          JaxenHandler handler = new JaxenHandler();
          handler.setXPathFactory(new YangXPathFactory());
          reader.setXPathHandler(handler);
          reader.parse(xpathExpr);
-         this.xpath = handler.getXPathExpr();
+         return handler.getXPathExpr();
       } catch (XPathSyntaxException var4) {
          throw new org.jaxen.XPathSyntaxException(var4);
       } catch (SAXPathException var5) {
          throw new JaxenException(var5);
       }
-
-      this.exprText = xpathExpr;
-      this.navigator = YangDocumentNavigator.getInstance();
    }
 
    public YangXPathContext getXPathContext() {
@@ -64,6 +69,7 @@ public class YangXPathImpl implements YangXPath {
 
    public void setXPathContext(YangXPathVisitorContext xPathContext) {
       this.xPathContext = (YangXPathContext)xPathContext;
+      this.support = null;
    }
 
    public Object evaluate(Object o) throws JaxenException {
@@ -168,7 +174,8 @@ public class YangXPathImpl implements YangXPath {
          // An explicit Jaxen context already supplies the caller's current node and mode.
          return (YangContext)node;
       } else {
-         YangContextSupport bindings = this.getContextSupport();
+         YangContextSupport bindings = this.support;
+         if (bindings == null) bindings = evaluationBindings();
          YangContextSupport evaluation = new YangContextSupport(bindings.getNamespaceContext(),
                  bindings.getFunctionContext(), bindings.getVariableContext(), bindings.getNavigator());
          evaluation.setContextData(node);
@@ -182,6 +189,10 @@ public class YangXPathImpl implements YangXPath {
 
          return fullContext;
       }
+   }
+
+   YangContextSupport evaluationBindings() {
+      return getContextSupport();
    }
 
    public YangContextSupport getContextSupport() {
@@ -251,7 +262,7 @@ public class YangXPathImpl implements YangXPath {
       if(null == obj){
          return false;
       }
-      if(!(obj instanceof YangXPath)){
+      if(!(obj instanceof YangXPathImpl)){
          return false;
       }
       if(this == obj){
@@ -259,7 +270,7 @@ public class YangXPathImpl implements YangXPath {
       }
       YangXPathImpl another = (YangXPathImpl) obj;
 
-      if(xPathContext == null || another.xPathContext == null){
+      if(getXPathContext() == null || another.getXPathContext() == null){
          return this.exprText.equals(another.exprText);
       }
 
