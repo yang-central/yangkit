@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 首批基础改动已实施，见第 9.4 节。共享编译入口、模板与视图仍为设计方案 |
+| 状态 | M1 单层 uses 只读原型已实施，入口、限制和测量结果见第 9.5 节。跨 Context 共享尚未实施 |
 | 基线 | YangKit 1.7.0，`main` 提交 `1dfb9338` |
 | 开发分支 | `codex/schema-memory`，完成兼容性和稳定性验收后再考虑合入 `main` |
 | 适用范围 | YANG/YIN 解析、模型构建、Schema 查询、XPath、数据校验及各编码模块 |
@@ -404,7 +404,7 @@ SourceBlob 优先持有原始字节，按确定的字符集和格式解码。单
 
 ### 9.4 第一批实施记录（2026-12-16）
 
-已建立单 Context 的基准与回归测试。已有入口仍按原方式构建，`uses` 仍会递归克隆。尚未提供 SHARED_READ_ONLY 入口或跨 Context 声明缓存。
+已建立单 Context 的基准与回归测试。已有入口仍按原方式构建，`uses` 仍会递归克隆。本阶段的测量使用原有入口。第 9.5 节单独记录只读入口的结果。
 
 | 范围 | 已落地 | 后续验证 |
 |---|---|---|
@@ -437,3 +437,51 @@ mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest \
 两个负载各自的遍历摘要和节点数量在改动前后一致。匿名模型每次包含 2,505 个 Uses。摘要仅用于快速发现变化，无法替代完整差分。T4 本轮只持有上表列出的对象，后续需扩展到全部间接元数据。另用 App6 的 31 套相同 Context 做了一次探索性对照，堆增量从 172.46 MiB 降至 122.91 MiB。此结果尚未经过五轮验收，且没有跨 Context 共享。
 
 在独立的引用回收实验中，保持同一个 Schema 存活，分别用两份 JSON 文档触发两个挂载位置的 must，再仅保留文档的弱引用。基线下两份文档在 GC 后均存活，逐个清除表达式上的 contextData 后对应文档才可回收。修复后三个 JVM 均在第一次采样时观察到两份文档已回收。仓库回归测试直接检查引用边，以免依赖 GC 调度。
+
+### 9.5 M1 单层 uses 只读原型（2026-12-16）
+
+**启用方式**　在重构分支使用 [YangYinParser](../../yangkit-parser/src/main/java/org/yangcentral/yangkit/parser/YangYinParser.java) 的显式入口。返回的 Context 已完成编译和校验。已有 `parse` 及其可变模型行为保持不变。
+
+```java
+YangSchemaContext schema = YangYinParser.compileReadOnly(new File("sites.yang"));
+List<DataNode> sites = schema.getDataNodeChildren();
+```
+
+也可传入 YANG 输入流和来源名，例如 `compileReadOnly(input, "sites.yang")`。文件入口接受一个 .yang 文件或只包含一个模型文件的目录。流入口沿用原解析器的关闭行为。每次编译发布独立版本，重新调用 `validate()` 返回该版本的诊断。
+
+- 支持单个主模块中定义在模块级的 grouping，可在不同位置重复使用。支持 container、leaf、无附加约束的内建 string 和 boolean，以及 description、reference、status、units、presence、config、mandatory、default 等基础元数据。
+- YIN、多模块、局部 grouping、嵌套 uses、list、枚举、扩展、refine、augment、XPath 等暂未支持。编译器通过 [SchemaCompilationException](../../yangkit-model-api/src/main/java/org/yangcentral/yangkit/model/api/schema/SchemaCompilationException.java) 的 `getReason()` 区分 `UNSUPPORTED` 与 `INVALID_MODEL`。语法解析和文件读取仍有各自的异常。程序不会自动回退，也不会发布局部结果。
+- [声明编译器](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/DeclarationContext.java) 在构建前捕获源声明。只有该入口的 UsesImpl 跳过递归克隆。原校验器检查声明，绑定时再检查挂载后的重名和 config 冲突。发布时把告警来源映射到只读语句，避免告警持有整个临时解析树。
+- [节点视图](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/readonly/NodeView.java) 按位置保持稳定身份，同一 grouping 的挂载共享声明及本模块内的只读 QName。父链、有效 config、必填后代和路径前缀按位置绑定。Type、Description、Default 和 YangContext 按需返回，应用持有它们产生的额外开销计入 T4。查询语言规范会产生独立的内建规范副本，避免暴露可修改的全局注册表。
+- [模型回归](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/ReadOnlySchemaTest.java) 覆盖第 5.3 节去掉 refine 后的字段和路径对照、不同 config、presence、只读保护、编译期无克隆、版本隔离和并发读取。[JSON 回归](../../yangkit-data-json-codec/src/test/java/org/yangcentral/yangkit/data/codec/json/test/ReadOnlyJsonTest.java) 验证两处挂载的独立数据可反序列化、校验并原样序列化。
+
+#### 单层模型对照
+
+[测试生成器](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/GroupingFixture.java) 创建 167 个业务容器，各挂载一次相同 grouping。每处挂载包含一个 request 容器和 154 个带描述及默认值的字符串叶子。两种模式均遍历 26,052 个数据节点、167 个 Uses，摘要均为 `62dffcf03cbafbf1`。M0 默认的嵌套模型仍使用 `NESTED`，避免混用结果。
+
+```sh
+for workload in FLAT_LEGACY FLAT_READ_ONLY
+do
+  mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest#measure \
+    -Dsurefire.failIfNoSpecifiedTests=false -Dschema.memory=true \
+    -Dschema.workload="$workload" -Dschema.sites=167 -Dschema.mounts=167 \
+    -DargLine="-Xms256m -Xmx1g -XX:+UseG1GC"
+done
+```
+
+本机使用 OpenJDK 17.0.20，按上面的堆与 GC 参数，交替启动每种模式各五个独立 JVM，直接执行 [SchemaMemoryTest.measure](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/SchemaMemoryTest.java)。每个进程预热三次后以 T0 归零。表内为中位数和范围，时间测量排除主动 GC，构建时间包含生成输入。
+
+| 阶段 | 原有入口 | 只读入口 |
+|---|---|---|
+| T1 编译校验完成 | 26.44 MiB（26.43～26.53） | 0.72 MiB（0.72～0.72） |
+| T2 首遍后保留全部节点 | 27.33 MiB（27.32～27.42） | 1.01 MiB（1.01～1.01） |
+| T3 再完整遍历十次 | 27.33 MiB（27.32～27.42） | 1.01 MiB（1.01～1.01） |
+| T4 额外持有各节点的 Context、路径步骤和有效子语句 | 42.37 MiB（42.37～42.47） | 8.54 MiB（8.54～8.54） |
+| T5 释放引用后 | −0.30 MiB（−0.30～−0.30） | −0.25 MiB（−0.25～−0.25） |
+| 构建 | 254.28 ms（245.51～290.75） | 18.60 ms（16.87～21.24） |
+| 首次遍历 | 14.71 ms（13.70～15.46） | 9.83 ms（9.71～10.06） |
+| 后十次遍历的单次均值 | 6.57 ms（6.42～7.27） | 5.07 ms（4.69～5.29） |
+
+同一环境另用 `Instrumentation.getObjectSize` 测得 Uses 从 112 B 降至 40 B，Container 从 136 B 降至 48 B，Leaf 从 120 B 降至 32 B。这些是单对象浅大小，不含所引用的子数组、声明、路径及其他对象。
+
+单层模型 T3 堆增量下降约 96.3%，T4 下降约 79.8%。采样精度为 0.01 MiB，T5 的负值表明预热基线有偏差。表中堆增量不能作为精确保留大小或峰值。这个模型不包含真实适配信息使用的嵌套挂载和扩展，尚不能据此认定第 8.4 节的 10 MiB 目标达标。M2 需回到嵌套负载重新验证，跨 Context 复用仍安排在 M4。

@@ -53,6 +53,32 @@ final class GroupingFixture {
         return context;
     }
 
+    // Single-level subset for an apples-to-apples M1 comparison. 1 container + 154 leaves.
+    static YangSchemaContext flat(int sites, int mounts, boolean readOnly) throws Exception {
+        if (mounts < 0 || mounts > sites) {
+            throw new IllegalArgumentException("Expected 0 <= mounts <= sites");
+        }
+        StringBuilder source = new StringBuilder("module sites { yang-version 1.1; namespace '")
+                .append(NS).append("'; prefix s; grouping adapter { container request {\n");
+        for (int i = 0; i < 154; i++) {
+            source.append("leaf field-").append(i)
+                    .append(" { type string; description 'Parameter'; default example; }\n");
+        }
+        source.append("} }\n");
+        for (int i = 0; i < sites; i++) {
+            source.append("container site-").append(i).append(i < mounts ? " { uses adapter; }\n" : " {}\n");
+        }
+        source.append("}");
+        if (readOnly) {
+            return YangYinParser.compileReadOnly(new ByteArrayInputStream(
+                    source.toString().getBytes(StandardCharsets.UTF_8)), "sites.yang");
+        }
+        YangSchemaContext schema = parse("sites", source.toString(), null);
+        ValidatorResult result = schema.validate();
+        if (!result.isOk()) throw new AssertionError(result.toString());
+        return schema;
+    }
+
     static YangSchemaContext parse(String name, String source, YangSchemaContext context) throws Exception {
         return YangYinParser.parse(new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)),
                 name + ".yang", context);

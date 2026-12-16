@@ -18,17 +18,36 @@ class SchemaMemoryTest {
     private int uses;
 
     @Test
+    void flatTraversalMatchesLegacy() throws Exception {
+        YangSchemaContext legacy = GroupingFixture.flat(3, 2, false);
+        YangSchemaContext shared = GroupingFixture.flat(3, 2, true);
+        assertEquals(scan(legacy, false), scan(shared, true));
+        assertEquals(313, held.size());
+    }
+
+    private enum Workload {
+        NESTED, FLAT_LEGACY, FLAT_READ_ONLY;
+
+        YangSchemaContext load(int sites, int mounts) throws Exception {
+            return this == NESTED ? GroupingFixture.load(sites, mounts)
+                    : GroupingFixture.flat(sites, mounts, this == FLAT_READ_ONLY);
+        }
+
+        int usesPerMount() { return this == NESTED ? 15 : 1; }
+    }
+
+    @Test
     void mountCountsAndUiTraversalAreStable() throws Exception {
         for (int mounts : new int[]{0, 1, 3}) {
             YangSchemaContext schema = GroupingFixture.load(3, mounts);
-            verifyShape(schema, 3, mounts);
+            verifyShape(schema, 3, mounts, Workload.NESTED);
             release();
         }
     }
 
-    private void verifyShape(YangSchemaContext schema, int sites, int mounts) {
+    private void verifyShape(YangSchemaContext schema, int sites, int mounts, Workload workload) {
         countUses(schema);
-        assertEquals(15 * mounts, uses);
+        assertEquals(workload.usesPerMount() * mounts, uses);
         long first = scan(schema, true);
         assertEquals(sites + 155 * mounts, held.size());
         assertEquals(first, scan(schema, false));
@@ -99,25 +118,27 @@ class SchemaMemoryTest {
     @Test
     @EnabledIfSystemProperty(named = "schema.memory", matches = "true")
     void measure() throws Exception {
+        Workload workload = Workload.valueOf(System.getProperty("schema.workload", "NESTED"));
+        System.out.println("workload=" + workload);
         int sites = Integer.getInteger("schema.sites", 167);
         int mounts = Integer.getInteger("schema.mounts", sites);
         for (int i = 0; i < 3; i++) {
-            verifyShape(GroupingFixture.load(3, 1), 3, 1);
+            verifyShape(workload.load(3, 1), 3, 1, workload);
             release();
         }
         long base = used();
-        measureLiveGraph(sites, mounts, base);
+        measureLiveGraph(sites, mounts, base, workload);
         release();
         sample("T5 released", base);
     }
 
-    private void measureLiveGraph(int sites, int mounts, long base) throws Exception {
+    private void measureLiveGraph(int sites, int mounts, long base, Workload workload) throws Exception {
         long start = System.nanoTime();
-        YangSchemaContext schema = GroupingFixture.load(sites, mounts);
+        YangSchemaContext schema = workload.load(sites, mounts);
         long build = System.nanoTime() - start;
         sample("T1 validated", base);
         countUses(schema);
-        assertEquals(15 * mounts, uses);
+        assertEquals(workload.usesPerMount() * mounts, uses);
         start = System.nanoTime();
         long hash = scan(schema, true);
         long first = System.nanoTime() - start;
