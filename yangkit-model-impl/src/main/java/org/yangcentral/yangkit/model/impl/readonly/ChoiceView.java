@@ -67,6 +67,10 @@ final class ChoiceView extends AlternativeView implements Choice {
     public Config getConfig() { return (Config) field(CONFIG); }
     public void setConfig(Config config) { throw readOnly(); }
     public boolean isConfig() { return getConfig() == null ? super.isConfig() : getConfig().isConfig(); }
+    void checkConfig() {
+        if (isConfig() && !super.isConfig()) throw invalid("config true below config false at " + getSchemaPath());
+    }
+    public SchemaNode getMandatoryDescendant() { return null; }
     public Mandatory getMandatory() { return (Mandatory) field(MANDATORY); }
     public void setMandatory(Mandatory value) { throw readOnly(); }
     public boolean isMandatory() { return getMandatory() != null && getMandatory().getValue(); }
@@ -76,7 +80,7 @@ final class ChoiceView extends AlternativeView implements Choice {
     public boolean setDefaultCase(Case value) { throw readOnly(); }
     public Case getDefaultCase() {
         if (hasDefault()) {
-            for (Case variant : getCases()) if (variant.getArgStr().equals(find(DEFAULT).argument)) return variant;
+            for (Case variant : getCases()) if (variant.isActive() && variant.getArgStr().equals(find(DEFAULT).argument)) return variant;
         }
         return null;
     }

@@ -7,15 +7,11 @@ import org.yangcentral.yangkit.model.api.stmt.Module;
 import org.yangcentral.yangkit.xpath.impl.YangXPathValidator;
 
 import java.util.*;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.yangcentral.yangkit.model.impl.readonly.DeclarationContext.invalid;
 
 /** Compilation-only traversal. Keep only leafref endpoints on the published context. */
 final class Bindings {
-    private static final Pattern SIBLING = Pattern.compile(
-            "\\s*\\.\\./([a-zA-Z_][a-zA-Z0-9_.-]*)\\s*=.*");
     private final CompiledSchema schema;
     private final Map<TypedDataNode, Map<Declaration, TypedDataNode>> targets;
     private final Set<NodeView> checking = new HashSet<>();
@@ -32,6 +28,7 @@ final class Bindings {
         for (Module module : schema.getModules()) {
             for (Typedef def : module.getTypedefs()) checkTypedef(def);
         }
+        propagateSupport(schema);
         prepare(schema);
         visit(schema);
         Set<TypedDataNode> done = new HashSet<>();
@@ -72,9 +69,52 @@ final class Bindings {
             for (Type member : members) bind((TypeView) member);
         }
     }
-    private void prepare(SchemaNodeContainer parent) {
+    // A disabled branch still belongs to the declaration tree. Propagate its flag
+    // before resolving any constraints, including references to later siblings.
+    private void propagateSupport(SchemaNodeContainer parent) {
+        for (SchemaNode child : parent.getSchemaNodeChildren()) {
+            ((NodeView) child).inheritSupport();
+            if (child instanceof SchemaNodeContainer) propagateSupport((SchemaNodeContainer) child);
+        }
+    }
+
+    private void checkPlacement(SchemaNode node) {
+        SchemaNodeContainer parent = node.getParentSchemaNode();
+        while (parent instanceof VirtualSchemaNode) parent = ((SchemaNode) parent).getParentSchemaNode();
+        if (parent instanceof Case || (node instanceof Action && !(parent instanceof DataNode))) {
+            throw invalid("Invalid operation placement at " + node.getSchemaPath());
+        }
+        while (parent instanceof SchemaNode) {
+            if (parent instanceof Operation || parent instanceof Notification
+                    || parent instanceof YangList && ((YangList) parent).getKey() == null) {
+                throw invalid("Invalid operation ancestor at " + node.getSchemaPath());
+            }
+            parent = ((SchemaNode) parent).getParentSchemaNode();
+        }
+    }
+
+    // A choice has a schema identifier, but neither choice nor case starts
+    // a new data-node namespace. Include augment children after attachment.
+    private void checkNames(SchemaNodeContainer parent, Set<QName> names) {
         for (SchemaNode node : parent.getSchemaNodeChildren()) {
-            ((NodeView) node).inheritSupport();
+            if (!node.isActive()) continue;
+            if (!(node instanceof VirtualSchemaNode || node instanceof Case) && !names.add(node.getIdentifier())) {
+                throw invalid("Duplicate node " + node.getIdentifier().getQualifiedName() + " at " + node.getElementPosition());
+            }
+            if (node instanceof VirtualSchemaNode || node instanceof Choice || node instanceof Case) {
+                checkNames((SchemaNodeContainer) node, names);
+            }
+        }
+    }
+
+    private void prepare(SchemaNodeContainer parent) {
+        if (!(parent instanceof VirtualSchemaNode || parent instanceof Choice || parent instanceof Case)) {
+            checkNames(parent, new HashSet<>());
+        }
+        for (SchemaNode node : parent.getSchemaNodeChildren()) {
+            if (!node.isActive()) continue;
+            if (node instanceof Action || node instanceof Notification) checkPlacement(node);
+            if (node instanceof ChoiceView) ((ChoiceView) node).checkConfig();
             if (node instanceof DataView) ((DataView) node).refreshConfig();
             if (node instanceof LeafView) ((LeafView) node).refreshMandatory();
             if (node instanceof SchemaNodeContainer) prepare((SchemaNodeContainer) node);
@@ -92,6 +132,7 @@ final class Bindings {
 
     private void visit(SchemaNodeContainer parent) {
         for (SchemaNode node : parent.getSchemaNodeChildren()) {
+            if (!node.isActive()) continue;
             when((NodeView) node);
             if (node instanceof MustSupport) {
                 for (Must must : ((MustSupport) node).getMusts()) {
@@ -127,11 +168,6 @@ final class Bindings {
         When condition = node.getWhen();
         if (condition == null || checked.contains(node)) return;
         if (!checking.add(node)) throw invalid("Circular when at " + node.getElementPosition());
-        Matcher match = SIBLING.matcher(condition.getArgStr());
-        if (node instanceof Leaf && match.matches() && node.getClosestAncestorNode().getDataNodeChild(
-                new QName(node.getIdentifier().getNamespace(), match.group(1))) == null) {
-            throw invalid("Missing sibling " + match.group(1) + " at " + node.getSchemaPath());
-        }
         Expressions.check(condition.getXPathExpression(), YangXPathValidator.VALIDATE_TYPE_WHEN);
         checking.remove(node);
         checked.add(node);

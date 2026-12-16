@@ -27,7 +27,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
     private final List<List<Module>> importOrder = new ArrayList<>();
 
     CompiledSchema(Map<MainModule, Declaration> definitions, Map<String, List<YangElement>> parsedFiles,
-                   List<SchemaNode> sourceRoots, ValidatorResult result) {
+                   List<SchemaNode> sourceRoots, ValidatorResult result, SourceIndex sources) {
         for (Map.Entry<MainModule, Declaration> entry : definitions.entrySet()) {
             MainModule parsed = entry.getKey();
             byName.put(parsed.getArgStr(), new ModuleView(this, entry.getValue(), parsed.getOriginalString()));
@@ -36,7 +36,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
             List<Declaration> file = new ArrayList<>();
             boolean found = false;
             for (YangElement element : source.getValue()) {
-                if (element instanceof YangComment) file.add(Declaration.capture(element));
+                if (element instanceof YangComment) file.add(Declaration.capture(element, sources));
                 else if (!found && element instanceof MainModule && definitions.containsKey(element)) {
                     file.add(definitions.get(element));
                     found = true;
@@ -79,13 +79,25 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         binding = new Bindings(this, targets);
         binding.check();
         binding = null;
+        for (MainModule source : definitions.keySet()) {
+            ModuleView module = byName.get(source.getArgStr());
+            for (Import link : source.getImports()) {
+                ImportView target = (ImportView) module.getImportByPrefix(link.getPrefix().getArgStr());
+                for (YangStatement user : link.getReferencedBy()) {
+                    // Uses and generic extensions are already indexed while binding mounts.
+                    if (!(user instanceof Uses || user instanceof YangUnknown)) {
+                        target.record(sources.locate(user, byName));
+                    }
+                }
+            }
+        }
         if (result.getRecords() == null) return;
         for (ValidatorRecord<?, ?> record : result.getRecords()) {
             // Never keep a warning's parser statement (and thereby the entire build graph).
             if (!(record.getBadElement() instanceof YangStatement)) {
                 throw DeclarationContext.unsupported("Cannot detach diagnostic " + record);
             }
-            YangStatement bad = locate((YangStatement) record.getBadElement());
+            YangStatement bad = sources.locate((YangStatement) record.getBadElement(), byName);
             ValidatorRecordBuilder<Position, YangStatement> copy = new ValidatorRecordBuilder<>();
             copy.setBadElement(bad);
             copy.setErrorPath(bad.getElementPosition());
@@ -107,13 +119,6 @@ final class CompiledSchema implements YangSchemaContext, Branch {
 
     TypedDataNode target(TypedDataNode site, Declaration declaration) {
         return targets.getOrDefault(site, Collections.emptyMap()).get(declaration);
-    }
-
-    private YangStatement locate(YangStatement original) {
-        if (original instanceof MainModule) return byName.get(original.getArgStr());
-        YangStatement parent = original.getParentStatement();
-        if (parent == null) throw DeclarationContext.unsupported("Unmapped diagnostic " + original);
-        return (YangStatement) locate(parent).getSubElements().get(parent.getChildIndex(original));
     }
 
     public List<SchemaNode> getSchemaNodeChildren() { return Collections.unmodifiableList(roots); }

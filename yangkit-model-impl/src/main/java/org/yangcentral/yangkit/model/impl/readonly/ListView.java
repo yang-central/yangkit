@@ -86,12 +86,14 @@ final class ListView extends CompositeView implements YangList {
                 for (String step : path.split("/", -1)) {
                     if (node != list && (d.kind == KEY || !(node instanceof Container))) throw badPath(path);
                     String local = step;
+                    java.net.URI namespace = list.getIdentifier().getNamespace();
                     if (step.contains(":")) {
-                        if (module().resolve(step, null) != module()) throw badPath(path);
+                        ModuleView prefix = module().resolve(step, null);
+                        if (prefix != module()) namespace = prefix.binding.getUri();
                         local = step.substring(step.indexOf(':') + 1);
                     }
-                    node = ((SchemaNodeContainer) node).getDataNodeChild(new QName(list.getIdentifier().getNamespace(), local));
-                    if (node == null) throw badPath(path);
+                    node = ((SchemaNodeContainer) node).getDataNodeChild(new QName(namespace, local));
+                    if (node == null || !node.isActive()) throw badPath(path);
                 }
                 if (!(node instanceof Leaf) || resolved.contains(node)) throw badPath(path);
                 if (d.kind == KEY && (node.isConfig() != list.isConfig() || node.getWhen() != null)) throw badPath(path);

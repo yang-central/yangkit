@@ -106,7 +106,8 @@ abstract class StatementView implements YangStatement {
     public int getChildIndex(YangElement element) {
         if (!(element instanceof StatementView)) return -1;
         StatementView view = (StatementView) element;
-        if (view.owner != this) return -1;
+        if (view.owner != this && !(view.owner instanceof CaseView && ((CaseView) view.owner).isShortCase()
+                && view.owner.owner == this)) return -1;
         int index = 0;
         for (Declaration item : declaration.children) {
             if (item == view.declaration) return index;

@@ -61,7 +61,13 @@ final class Declaration {
         return new Declaration(kind, value, null, Collections.emptyList(), false, null);
     }
 
-    static Declaration capture(YangElement element) {
+    static Declaration capture(YangElement element, SourceIndex sources) {
+        Declaration declaration = captureElement(element, sources);
+        if (element instanceof YangStatement) sources.put((YangStatement) element, declaration);
+        return declaration;
+    }
+
+    private static Declaration captureElement(YangElement element, SourceIndex sources) {
         if (element instanceof YangComment) {
             YangComment comment = (YangComment) element;
             return new Declaration(null, comment.getComment(), comment.getElementPosition(),
@@ -77,7 +83,7 @@ final class Declaration {
                 if (!(child instanceof YangUnknown || child instanceof YangComment || child instanceof org.yangcentral.yangkit.model.api.stmt.type.YangEnum)) {
                     throw unsupported("Built-in inside extension at " + child.getElementPosition());
                 }
-                children.add(capture(child));
+                children.add(capture(child, sources));
             }
             return new Declaration(null, unknown.getArgStr(), unknown.getElementPosition(),
                     Collections.unmodifiableList(children), false, unknown.getKeyword());
@@ -137,14 +143,14 @@ final class Declaration {
         }
         List<Declaration> children = new ArrayList<>();
         for (YangElement child : statement.getSubElements()) {
-            children.add(capture(child));
+            children.add(capture(child, sources));
         }
         Declaration result = new Declaration(keyword, arg, element.getElementPosition(),
                 Collections.unmodifiableList(children), false, null);
         if (keyword == MODULE && (result.find(NAMESPACE) == null || result.find(PREFIX) == null)) {
             throw invalid("Missing namespace or prefix at " + result.position);
         }
-        if (keyword == TYPE && result.find(ENUM) != null && result.enumValues == null) {
+        if (keyword == TYPE && result.find(ENUM) != null && TypeView.supports(arg) && result.enumValues == null) {
             throw invalid("enum on non-enumeration type at " + result.position);
         }
         if (keyword == LEAF || keyword == LEAFLIST || keyword == TYPEDEF) result.checkLeaf();

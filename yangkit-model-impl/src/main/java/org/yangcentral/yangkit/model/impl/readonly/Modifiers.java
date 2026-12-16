@@ -189,6 +189,13 @@ abstract class ChangeView extends DescribedView implements MustSupport {
                     || (d.kind == MAXELEMENTS || d.kind == MINELEMENTS) && !(target instanceof MultiInstancesDataNode)) {
                 throw invalid("Incompatible modifier at " + d.position);
             }
+            // Config is inherited even without an explicit statement. Refine
+            // (mode == null) may override it, deviate must use replace.
+            if (d.kind == CONFIG && mode != null) {
+                if (mode != DeviateType.REPLACE) throw invalid("Expected deviate replace for config at " + d.position);
+                target.patch(d, false, true);
+                continue;
+            }
             Declaration old = target.find(d.kind);
             if ((mode == DeviateType.ADD && old != null) || (mode == DeviateType.REPLACE && old == null)
                     || (mode == DeviateType.DELETE && (old == null || !Objects.equals(d.argument, old.argument)))) {

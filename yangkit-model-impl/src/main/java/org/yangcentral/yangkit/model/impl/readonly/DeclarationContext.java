@@ -43,13 +43,14 @@ public final class DeclarationContext extends YangSchemaContextImpl {
         if (getParseResult().size() != getModules().size() || !getImportOnlyModules().isEmpty()) {
             throw unsupported("Expected one distinct main module per source");
         }
+        SourceIndex sources = new SourceIndex();
         Map<MainModule, Declaration> definitions = new LinkedHashMap<>();
         Map<String, URI> namespaces = new HashMap<>();
         for (Module module : getModules()) {
             if (!(module instanceof MainModule) || namespaces.containsKey(module.getArgStr())) {
                 throw unsupported("Expected one revision per main module");
             }
-            Declaration definition = Declaration.capture(module);
+            Declaration definition = Declaration.capture(module, sources);
             URI namespace;
             try {
                 namespace = URI.create(definition.find(NAMESPACE).argument);
@@ -93,12 +94,13 @@ public final class DeclarationContext extends YangSchemaContextImpl {
                 if (!step.isOk()) throw invalid(diagnostics.build().toString());
             }
         }
+        sources.recordPathImports();
         for (Module module : getModules()) diagnostics.merge(module.afterValidate());
         ValidatorResult result = diagnostics.build();
         if (!result.isOk()) {
             throw invalid(result.toString());
         }
-        return new CompiledSchema(definitions, getParseResult(), getSchemaNodeChildren(), result);
+        return new CompiledSchema(definitions, getParseResult(), getSchemaNodeChildren(), result, sources);
     }
 
     private static void checkHandlers(Declaration d, Map<String, URI> prefixes) {

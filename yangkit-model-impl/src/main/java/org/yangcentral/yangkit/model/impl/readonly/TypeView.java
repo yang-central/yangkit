@@ -95,6 +95,27 @@ final class TypeView extends StatementView implements Type {
     }
 
     void checkRestrictions(Restriction<?> restriction) {
+        if (isDerivedType() && find(ENUM) != null) {
+            if (!(restriction instanceof Enumeration) || !"1.1".equals(module().getEffectiveYangVersion())) {
+                throw invalid("Invalid enumeration restriction at " + getElementPosition());
+            }
+            Enumeration base = (Enumeration) restriction;
+            Set<String> names = new HashSet<>();
+            for (Declaration member : declaration.children) {
+                if (member.kind != ENUM) continue;
+                Integer number = base.getEnumActualValue(member.argument);
+                Declaration explicit = member.find(VALUE);
+                try {
+                    if (!names.add(member.argument) || number == null
+                            || explicit != null && !number.equals(Integer.valueOf(explicit.argument))) {
+                        throw invalid("Invalid derived enum at " + member.position);
+                    }
+                } catch (NumberFormatException e) {
+                    throw invalid("Invalid derived enum value at " + member.position);
+                }
+            }
+            throw DeclarationContext.unsupported("Derived enumeration subset at " + getElementPosition());
+        }
         if (find(RANGE) != null) {
             if (!(restriction instanceof YangInteger)) throw invalid("Unexpected range at " + getElementPosition());
             ((YangInteger<?>) restriction).getRange();

@@ -142,7 +142,7 @@ public abstract class SchemaPathImpl implements SchemaPath {
                }
 
                Optional<Module> moduleOp = module.getContext().getSchemaContext().getModule(moduleIdOp.get());
-               if (!moduleIdOp.isPresent()) {
+               if (!moduleOp.isPresent()) {
                   throw new ModelException(Severity.ERROR, (isAbsolute ? module : (YangStatement)contextNode), "can't find the module which prefix:" + prefix + " points to");
                }
 

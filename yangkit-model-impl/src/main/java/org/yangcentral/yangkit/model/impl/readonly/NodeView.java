@@ -74,24 +74,7 @@ abstract class NodeView extends EntityView implements SchemaNode {
                 if (child.isNode()) nodes.add(create(child, parent, null));
             }
         }
-        // The ordinary builder checks the declarations. Only now are names from
-        // several independent uses visible together at the same parent.
-        Set<String> names = new HashSet<>();
-        for (NodeView node : nodes) {
-            checkName(parent, names, node);
-        }
         return nodes.toArray(new NodeView[0]);
-    }
-
-    private static void checkName(StatementView parent, Set<String> names, NodeView child) {
-        if (child instanceof UsesView) {
-            for (NodeView mounted : ((UsesView) child).nodes) checkName(parent, names, mounted);
-            return;
-        }
-        if (!names.add(child.getArgStr())) {
-            throw invalid("Duplicate node " + child.getArgStr() + " under " + parent.getArgStr()
-                    + " at " + parent.getElementPosition());
-        }
     }
 
     private static NodeView create(Declaration d, StatementView parent, NodeView original) {
@@ -172,7 +155,7 @@ abstract class NodeView extends EntityView implements SchemaNode {
     public boolean isMandatory() { return ((Branch) this).getMandatoryDescendant() != null; }
     public boolean hasDefault() {
         for (SchemaNode child : ((Branch) this).getSchemaNodeChildren()) {
-            if (child.hasDefault()) return true;
+            if (child.isActive() && child.hasDefault()) return true;
         }
         return false;
     }
@@ -243,13 +226,15 @@ abstract class DataView extends NodeView implements DataNode {
 
     DataView(Declaration d, StatementView owner, NodeView original) {
         super(d, owner, original);
-        refreshConfig();
+        updateConfig();
+    }
+    private void updateConfig() {
+        Declaration explicit = find(CONFIG);
+        config = explicit == null ? super.isConfig() : Boolean.parseBoolean(explicit.argument);
     }
     void refreshConfig() {
-        Declaration explicit = find(CONFIG);
-        boolean inherited = super.isConfig();
-        config = explicit == null ? inherited : Boolean.parseBoolean(explicit.argument);
-        if (config && !inherited) {
+        updateConfig();
+        if (config && !super.isConfig()) {
             throw invalid("config true below config false at " + getSchemaPath());
         }
     }

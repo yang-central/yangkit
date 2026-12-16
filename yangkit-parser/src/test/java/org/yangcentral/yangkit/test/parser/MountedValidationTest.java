@@ -1,0 +1,134 @@
+package org.yangcentral.yangkit.test.parser;
+
+import org.junit.jupiter.api.Test;
+import org.yangcentral.yangkit.common.api.exception.Severity;
+import org.yangcentral.yangkit.model.api.schema.SchemaCompilationException;
+import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.model.api.stmt.*;
+import org.yangcentral.yangkit.parser.YangYinParser;
+
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.yangcentral.yangkit.model.api.schema.SchemaCompilationException.Reason.*;
+import static org.yangcentral.yangkit.test.parser.ReadOnlySchemaTest.compile;
+
+class MountedValidationTest {
+    private static final String ID = "leaf id {type string;}";
+    private static final String ACTION = "grouping g {action execute;}";
+    private static final String EVENT = "grouping g {notification done;}";
+
+    private static YangSchemaContext pair(String base, String delta) throws Exception {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put("base.yang", "module base {yang-version 1.1;namespace 'urn:b';prefix b;" + base + "}");
+        files.put("delta.yang", "module delta {yang-version 1.1;namespace 'urn:d';prefix d;"
+                + "import base {prefix b;}" + delta + "}");
+        return YangYinParser.compileReadOnly(files);
+    }
+
+    private static void invalid(String body) {
+        assertEquals(INVALID_MODEL, assertThrows(SchemaCompilationException.class,
+                () -> compile(body), body).getReason(), body);
+    }
+
+    @Test
+    void placementChecksVirtualAndIndirectAncestors() {
+        invalid(ACTION + "uses g;");
+        for (String group : Arrays.asList(ACTION, EVENT)) {
+            for (String site : Arrays.asList("rpc r {input {uses g;}}", "rpc r {output {uses g;}}",
+                    "notification n {uses g;}", "choice c {case a {uses g;}}",
+                    "list l {config false;container child {uses g;}}",
+                    "container x {action a {input {uses g;}}}")) {
+                invalid(group + site);
+            }
+        }
+        invalid("grouping g {choice c {config true;" + ID + "}} container x {config false;uses g;}");
+        invalid("grouping g {choice c {" + ID + "}} container x {config false;uses g {refine c {config true;}}}");
+        invalid("rpc r {input {choice c {config true;" + ID + "}}}");
+    }
+
+    @Test
+    void effectiveNamesShareTheDataNamespace() throws Exception {
+        invalid("grouping g {choice c {case a {" + ID + "}}} container x {" + ID + "uses g;}");
+        invalid("grouping g {" + ID + "} container x {choice c {case a {uses g;} case b {uses g;}}}");
+        invalid("container x {" + ID + "choice c {case a {leaf z {type string;}}}}"
+                + "augment /s:x/s:c/s:a {" + ID + "}");
+        YangSchemaContext schema = pair("container x {" + ID + "}", "augment /b:x {" + ID + "}");
+        assertEquals(2, ((Container) schema.getDataNodeChildren().get(0)).getDataNodeChildren().size());
+    }
+
+    @Test
+    void propagateDisabledFlagsBeforeValidatingActiveReferences() throws Exception {
+        String remove = "deviation /b:c {deviate not-supported;}";
+        YangSchemaContext schema = pair("container c {leaf link {type leafref {path '../missing';}}}", remove);
+        Container c = (Container) schema.getDataNodeChildren().get(0);
+        assertFalse(c.isActive());
+        assertFalse(c.getDataNodeChildren().get(0).isActive());
+        assertTrue(schema.getEffectiveSchemaNodeChildren().isEmpty());
+        for (String key : Arrays.asList("key id;", "key name;unique id;")) {
+            assertThrows(SchemaCompilationException.class, () -> pair("list c {" + key + ID
+                    + "leaf name {type string;}}", "deviation /b:c/b:id {deviate not-supported;}"));
+        }
+        assertThrows(SchemaCompilationException.class, () -> pair("choice c {default a;case a {" + ID
+                + "}}", "deviation /b:c/b:a {deviate not-supported;}"));
+        assertThrows(SchemaCompilationException.class, () -> pair(ID + "leaf ref {type leafref {path '../id';}}",
+                "deviation /b:id {deviate not-supported;}"));
+        assertFalse(pair("container c {leaf id {type string;default x;}}",
+                "deviation /b:c/b:id {deviate not-supported;}").getDataNodeChildren().get(0).hasDefault());
+    }
+
+    @Test
+    void replaceImplicitConfigButRejectAddAndDelete() throws Exception {
+        YangSchemaContext schema = pair(ID, "deviation /b:id {deviate replace {config false;}}");
+        assertFalse(schema.getDataNodeChildren().get(0).isConfig());
+        assertThrows(SchemaCompilationException.class, () -> pair(ID, "deviation /b:id {deviate add {config false;}}"));
+        assertThrows(SchemaCompilationException.class, () -> pair("leaf id {type string;config true;}",
+                "deviation /b:id {deviate delete {config true;}}"));
+    }
+
+    @Test
+    void distinguishUnsupportedNarrowingFromInvalidEnums() {
+        String type = "typedef color {type enumeration {enum red;enum blue;}}";
+        assertEquals(UNSUPPORTED, assertThrows(SchemaCompilationException.class,
+                () -> compile(type + "leaf x {type color {enum red;}}")).getReason());
+        invalid(type + "leaf x {type color {enum other;}}");
+        invalid(type + "leaf x {type color {enum blue {value 0;}}}");
+        invalid("leaf x {type string {enum red;}}");
+    }
+
+    @Test
+    void importReferencesAreCompleteBeforePublicationAndStableOnRead() throws Exception {
+        for (String delta : Arrays.asList("augment /b:c {" + ID + "}", "deviation /b:id {deviate not-supported;}",
+                "leaf value {type b:t;}", "leaf ref {type leafref {path '/b:id';}}",
+                "leaf flag {type boolean;when \"/b:id = 'x'\";}")) {
+            YangSchemaContext schema = pair("container c;" + ID + "typedef t {type string;} leaf v {type t;}", delta);
+            Import link = schema.getLatestModule("delta").get().getImports().get(0);
+            assertEquals(1, link.getReferencedBy().size(), delta);
+            assertTrue(schema.validate().getRecords() == null || schema.validate().getRecords().isEmpty(), delta);
+            for (int i = 0; i < 3; i++) {
+                for (Augment a : schema.getLatestModule("delta").get().getAugments()) a.getTargetPath();
+                for (DataNode n : schema.getDataNodeChildren()) n.getEffectiveSubStatements();
+                schema.validate();
+            }
+            assertEquals(1, link.getReferencedBy().size());
+        }
+        assertEquals(1, pair(ID, "").validate().getRecords().size());
+    }
+
+    @Test
+    void shorthandAndWhenDiagnosticsUseRealParentsAndSourcePositions() throws Exception {
+        for (String op : Arrays.asList("=", "!=")) {
+            YangSchemaContext schema = compile("container c {leaf x {type string;when \"../missing " + op + " 'a'\";}}");
+            assertEquals(1, schema.validate().getRecords().size());
+            assertEquals(Severity.WARNING, schema.validate().getRecords().get(0).getSeverity());
+        }
+        YangSchemaContext schema = compile("choice c { /* before */ leaf x {type string;mandatory true;}}");
+        Choice choice = (Choice) schema.getModules().get(0).getDataDefChild("c");
+        DataNode x = schema.getDataNodeChildren().get(0);
+        assertTrue(((Case) x.getParentStatement()).isShortCase());
+        assertSame(x, choice.getSubElements().get(choice.getChildIndex(x)));
+        assertNull(choice.getMandatoryDescendant());
+    }
+}

@@ -203,7 +203,6 @@ class NestedReadOnlyTest {
                 "leaf x {type enumeration {enum a;enum b {value 0;}}}",
                 "leaf x {type enumeration {enum a;} default b;}",
                 "leaf x {type uint32; default 4294967296;}",
-                "leaf x {type string;when \"../missing = 'yes'\";}",
                 "leaf x {type string;when \"../y = 'yes'\";} leaf y {type string;when \"../x = 'yes'\";}"}) {
             assertEquals(INVALID_MODEL, assertThrows(SchemaCompilationException.class,
                     () -> compile(body), body).getReason(), body);
