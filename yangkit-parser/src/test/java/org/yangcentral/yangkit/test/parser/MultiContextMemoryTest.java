@@ -20,6 +20,19 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Run each workload and capacity in its own JVM. Report GC samples, never assert a heap threshold. */
 @EnabledIfSystemProperty(named = "schema.multi", matches = "app6|archive|partial|distinct")
 class MultiContextMemoryTest {
+    private static final com.sun.management.ThreadMXBean ALLOCATIONS = allocationCounter();
+
+    private static com.sun.management.ThreadMXBean allocationCounter() {
+        java.lang.management.ThreadMXBean bean = java.lang.management.ManagementFactory.getThreadMXBean();
+        if (!(bean instanceof com.sun.management.ThreadMXBean)) return null;
+        com.sun.management.ThreadMXBean counter = (com.sun.management.ThreadMXBean) bean;
+        return counter.isThreadAllocatedMemorySupported() && counter.isThreadAllocatedMemoryEnabled() ? counter : null;
+    }
+
+    private static long allocated() {
+        return ALLOCATIONS == null ? 0 : ALLOCATIONS.getThreadAllocatedBytes(Thread.currentThread().getId());
+    }
+
     private final String workload = System.getProperty("schema.multi");
     private final int capacity = Integer.getInteger("schema.entries", 128);
 
@@ -66,6 +79,10 @@ class MultiContextMemoryTest {
         long baseline = used();
         YangSourceRepository repo = repository();
         if (Boolean.getBoolean("schema.peak")) {
+            if (Boolean.getBoolean("schema.prime")) {
+                load(0, repo);
+                baseline = used();
+            }
             concurrentPeak(repo, baseline);
             return;
         }
@@ -89,6 +106,7 @@ class MultiContextMemoryTest {
         int count = 8;
         CyclicBarrier start = new CyclicBarrier(count);
         Runtime runtime = Runtime.getRuntime();
+        AtomicLong allocations = new AtomicLong();
         AtomicLong peak = new AtomicLong(baseline);
         ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
         ExecutorService workers = Executors.newFixedThreadPool(count);
@@ -101,7 +119,10 @@ class MultiContextMemoryTest {
                 int index = i;
                 results.add(workers.submit(() -> {
                     start.await(10, TimeUnit.SECONDS);
-                    return load(index, repo);
+                    long before = allocated();
+                    YangSchemaContext context = load(index, repo);
+                    allocations.addAndGet(allocated() - before);
+                    return context;
                 }));
             }
             for (Future<YangSchemaContext> result : results) result.get(90, TimeUnit.SECONDS);
@@ -109,6 +130,8 @@ class MultiContextMemoryTest {
             System.out.printf(Locale.ROOT, "multi concurrent %s cap=%d peakMiB=%.2f ms=%.2f loads=%d joins=%d%n",
                     workload, capacity, mib(peak.get() - baseline), elapsed / 1e6,
                     repo == null ? 0 : repo.stats().loads, repo == null ? 0 : repo.stats().joins);
+            if (ALLOCATIONS != null) System.out.printf(Locale.ROOT,
+                    "multi concurrent allocatedMiB=%.3f%n", mib(allocations.get()));
             for (Future<YangSchemaContext> result : results) assertFalse(result.get().getModules().isEmpty());
         } finally {
             sampler.shutdownNow();
@@ -118,7 +141,9 @@ class MultiContextMemoryTest {
 
     private void warmup() throws Exception {
         YangSourceRepository repo = repository();
-        for (int i = 0; i < 3; i++) load(i, repo);
+        // Use three empty repositories for like-for-like cold grammar warmup.
+        boolean fresh = Boolean.getBoolean("schema.freshWarmup");
+        for (int i = 0; i < 3; i++) load(i, fresh ? repository() : repo);
     }
 
     private void measureLive(YangSourceRepository repo, List<WeakReference<YangSchemaContext>> refs,
@@ -126,12 +151,17 @@ class MultiContextMemoryTest {
         List<YangSchemaContext> contexts = new ArrayList<>();
         long[] heap = new long[32];
         long cold = 0, subsequent = 0;
+        long allocations = 0;
         for (int i = 1; i <= 31; i++) {
+            long before = allocated();
             long start = System.nanoTime();
             YangSchemaContext context = load(i, repo);
             long elapsed = System.nanoTime() - start;
             if (i == 1) cold = elapsed;
-            else subsequent += elapsed;
+            else {
+                subsequent += elapsed;
+                allocations += allocated() - before;
+            }
             contexts.add(context);
             refs.add(new WeakReference<>(context));
             if (i == 1 || i == 11 || i == 31) heap[i] = used() - baseline;
@@ -141,5 +171,6 @@ class MultiContextMemoryTest {
                 "multi %s capacity=%d MiB H1=%.3f H11=%.3f H31=%.3f marginal=%.3f firstMs=%.2f nextMs=%.2f%n",
                 workload, capacity, mib(heap[1]), mib(heap[11]), mib(heap[31]), mib(heap[31] - heap[1]) / 30,
                 cold / 1e6, subsequent / 30e6);
+        if (ALLOCATIONS != null) System.out.printf(Locale.ROOT, "multi nextAllocatedMiB=%.3f%n", mib(allocations) / 30);
     }
 }

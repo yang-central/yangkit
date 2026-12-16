@@ -53,7 +53,7 @@ fallback occurs. Use the existing `parse` methods for editable models and the
 full language. [Sections 9.7 and 9.8 of the design](../docs/design/schema-memory.md)
 describe coverage, measurements and pending UI integration.
 
-### Reusing YANG sources across contexts (M4)
+### Reusing YANG sources across contexts (M4.2)
 
 Create one `org.yangcentral.yangkit.parser.YangSourceRepository` per service or
 trusted group of models. Pass the same instance to each load. For example,
@@ -83,6 +83,15 @@ and custom statement factories. Existing entry points do not use a repository.
 Each request reads the input bytes. Matching contents share detached syntax and
 normalized text across paths. The read-only profile also shares compiled
 declarations. Each load binds imports, mounts, diagnostics and paths independently.
+Malformed UTF-8 bytes fail with a decoding error on the read-only and repository
+entry points. The original editable parser keeps its existing charset behavior.
+
+For read-only loads, an exact match of the ordered files can also reuse a
+successful grammar check. A hit skips the temporary mutable statement tree and
+the XPath parsing done by its initialization. A different dependency, order or
+factory generation requires a new check. Changing just a source path preserves
+eligibility. Other file matches can still reuse individual declarations.
+The editable loader always builds a fresh mutable tree.
 Do not change parser registrations during a load.
 
 Check `stats.hits`, `stats.loads`, `stats.joins`, `stats.failures` and
@@ -90,7 +99,14 @@ Check `stats.hits`, `stats.loads`, `stats.joins`, `stats.failures` and
 drops retained entries and detaches pending loads. Counters and live contexts
 survive clearing. Neither capacity limit bounds live contexts or simultaneous
 builds. Caching helps most when many devices use the same files.
-[Section 9.9 of the design](../docs/design/schema-memory.md) includes sizing and concurrency measurements.
+
+`stats.grammarHits`, `stats.grammarBuilds` and `stats.grammarJoins` count complete
+read-only sets. `stats.plans` counts retained grammar plans. Their estimated
+size (`stats.planBytes`) is included in `stats.estimatedBytes`. Files have
+priority within the shared byte budget. The entry count limits files and plans
+separately. Evicting a file also invalidates every plan that uses it.
+[Sections 9.9–9.11 of the design](../docs/design/schema-memory.md) include
+sizing, supported cases and measurements.
 
 Keep benchmark ZIP files outside the checkout. Pass their absolute path using
 `-Dschema.archive=...` when running the opt-in tests. The examples module
