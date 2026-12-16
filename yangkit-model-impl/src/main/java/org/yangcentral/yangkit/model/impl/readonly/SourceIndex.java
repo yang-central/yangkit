@@ -24,7 +24,14 @@ final class SourceIndex {
 
     private final Map<String, String> origins = new HashMap<>();
 
-    void bind(Declaration root, String source) {
+    private final Map<Declaration, DeclarationFile> files = new IdentityHashMap<>();
+
+    DeclarationFile file(Declaration root) { return files.get(root); }
+
+    boolean detached() { return !files.isEmpty(); }
+
+    void bind(Declaration root, String source, DeclarationFile file) {
+        files.put(root, file);
         if (origins.put(root.position.getSource(), source) != null) {
             throw DeclarationContext.unsupported("Expected one distinct main module per source");
         }
@@ -67,13 +74,35 @@ final class SourceIndex {
         });
     }
 
-    StatementView locate(YangStatement source, Map<String, ModuleView> modules) {
-        if (source instanceof MainModule) return modules.get(source.getArgStr());
-        Declaration d = declarations.get(source);
-        YangStatement parent = parents.get(source);
-        if (d == null || parent == null) {
-            throw DeclarationContext.unsupported("Unmapped source statement " + source.getElementPosition());
+    Address address(YangStatement source) {
+        List<Declaration> steps = new ArrayList<>();
+        while (!(source instanceof MainModule)) {
+            Declaration declaration = declarations.get(source);
+            YangStatement parent = parents.get(source);
+            if (declaration == null || parent == null) {
+                throw DeclarationContext.unsupported("Unmapped source statement " + source.getElementPosition());
+            }
+            steps.add(declaration);
+            source = parent;
         }
-        return locate(parent, modules).child(d);
+        return new Address(source.getArgStr(), steps.toArray(new Declaration[0]));
+    }
+
+    static final class Address {
+        private final String module;
+        private final Declaration[] steps;
+
+        Address(String module, Declaration[] steps) {
+            this.module = module;
+            this.steps = steps;
+        }
+
+        long weight() { return 64L + 8L * steps.length; }
+
+        StatementView locate(Map<String, ModuleView> modules) {
+            StatementView view = modules.get(module);
+            for (int i = steps.length - 1; i >= 0; i--) view = view.child(steps[i]);
+            return view;
+        }
     }
 }

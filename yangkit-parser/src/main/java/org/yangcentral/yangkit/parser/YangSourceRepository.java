@@ -2,7 +2,10 @@ package org.yangcentral.yangkit.parser;
 
 import org.yangcentral.yangkit.base.Position;
 import org.yangcentral.yangkit.model.api.schema.SchemaCompilationException;
+import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationContext;
 import org.yangcentral.yangkit.model.impl.readonly.DeclarationFile;
+import org.yangcentral.yangkit.model.impl.readonly.GrammarPlan;
 import org.yangcentral.yangkit.register.YangStatementRegister;
 
 import java.io.ByteArrayInputStream;
@@ -11,12 +14,7 @@ import java.io.InterruptedIOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
-import java.util.Base64;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
@@ -36,6 +34,12 @@ public final class YangSourceRepository {
     private final long maxBytes;
     private final LinkedHashMap<Key, DeclarationFile> files = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<Key, CompletableFuture<DeclarationFile>> loading = new HashMap<>();
+    // Identity implies exact contents, parsing profile and factory generation.
+    // Order affects root enumeration and diagnostic order.
+    private final Set<DeclarationFile> retained = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final LinkedHashMap<List<DeclarationFile>, GrammarPlan> plans = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<List<DeclarationFile>, CompletableFuture<GrammarPlan>> preparing = new HashMap<>();
+    private long planBytes, grammarHits, grammarBuilds, grammarJoins;
     private long bytes;
     private long hits;
     private long loads;
@@ -58,32 +62,117 @@ public final class YangSourceRepository {
     public synchronized void clear() {
         files.clear();
         loading.clear();
+        retained.clear();
+        plans.clear();
+        preparing.clear();
+        planBytes = 0;
         bytes = 0;
     }
 
     public synchronized Stats stats() {
-        return new Stats(files.size(), loading.size(), bytes, hits, loads, joins, failures, evictions);
+        return new Stats(this);
     }
 
     /** Point-in-time sizes and cumulative counters, preserved across clear(). */
     public static final class Stats {
-        public final int entries, inFlight;
-        public final long estimatedBytes, hits, loads, joins, failures, evictions;
+        public final int entries, plans, inFlight;
+        public final long estimatedBytes, planBytes, hits, loads, joins, failures, evictions;
+        public final long grammarHits, grammarBuilds, grammarJoins;
 
-        private Stats(int entries, int inFlight, long bytes, long hits, long loads, long joins,
-                      long failures, long evictions) {
-            this.entries = entries;
-            this.inFlight = inFlight;
-            this.estimatedBytes = bytes;
-            this.hits = hits;
-            this.loads = loads;
-            this.joins = joins;
-            this.failures = failures;
-            this.evictions = evictions;
+        private Stats(YangSourceRepository repo) {
+            entries = repo.files.size();
+            plans = repo.plans.size();
+            inFlight = repo.loading.size() + repo.preparing.size();
+            estimatedBytes = repo.bytes + repo.planBytes;
+            planBytes = repo.planBytes;
+            hits = repo.hits;
+            loads = repo.loads;
+            joins = repo.joins;
+            failures = repo.failures;
+            evictions = repo.evictions;
+            grammarHits = repo.grammarHits;
+            grammarBuilds = repo.grammarBuilds;
+            grammarJoins = repo.grammarJoins;
         }
     }
 
-    // Bytes are newly allocated by the parser; no caller can mutate them.
+    YangSchemaContext compile(Map<String, DeclarationFile.Input> inputs) throws IOException {
+        List<DeclarationFile> key = new ArrayList<>(inputs.size());
+        for (DeclarationFile.Input input : inputs.values()) key.add(input.file());
+        GrammarPlan hit;
+        CompletableFuture<GrammarPlan> pending;
+        boolean owner;
+        synchronized (this) {
+            hit = plans.get(key);
+            pending = preparing.get(key);
+            owner = hit == null && pending == null;
+            if (owner) {
+                pending = new CompletableFuture<>();
+                preparing.put(key, pending);
+            } else if (hit != null) {
+                grammarHits++;
+            } else {
+                grammarJoins++;
+            }
+        }
+        if (hit != null) return hit.bind(inputs);
+        if (!owner) {
+            try {
+                GrammarPlan plan = pending.get();
+                // If the owner failed, run locally to report our own source paths.
+                return plan == null ? prepare(inputs).bind(inputs) : plan.bind(inputs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("Interrupted while waiting for YANG grammar");
+            } catch (ExecutionException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+        GrammarPlan shared = null;
+        try {
+            GrammarPlan plan = prepare(inputs);
+            YangSchemaContext schema = plan.bind(inputs);
+            if (plan.reusable()) shared = plan;
+            return schema;
+        } finally {
+            try {
+                synchronized (this) {
+                    if (preparing.remove(key, pending) && shared != null && retained.containsAll(key)) {
+                        retainPlan(key, shared);
+                    }
+                }
+            } finally {
+                pending.complete(shared);
+            }
+        }
+    }
+
+    private GrammarPlan prepare(Map<String, DeclarationFile.Input> inputs) {
+        synchronized (this) { grammarBuilds++; }
+        DeclarationContext context = new DeclarationContext();
+        inputs.forEach(context::addSource);
+        return context.prepare();
+    }
+
+    // Files take priority. Plans use only remaining byte capacity and are
+    // discarded when any contributing file leaves the repository.
+    private void retainPlan(List<DeclarationFile> key, GrammarPlan plan) {
+        long cost = plan.estimatedBytes();
+        if (cost > maxBytes - bytes || maxEntries == 0) return;
+        trimPlans(maxBytes - bytes - cost, maxEntries - 1);
+        plans.put(key, plan);
+        planBytes += cost;
+    }
+
+    private void trimPlans(long budget, int limit) {
+        Iterator<GrammarPlan> oldest = plans.values().iterator();
+        while (planBytes > budget || plans.size() > limit) {
+            planBytes -= oldest.next().estimatedBytes();
+            oldest.remove();
+        }
+    }
+
+    // Bytes are newly    // Bytes are newly allocated by the parser; no caller can mutate them.
     DeclarationFile.Input load(String source, byte[] input, long generation) throws YangParserException, IOException {
         return load(source, input, generation, false);
     }
@@ -162,10 +251,19 @@ public final class YangSourceRepository {
         while (files.size() >= maxEntries || bytes > maxBytes - cost) {
             Map.Entry<Key, DeclarationFile> victim = oldest.next();
             bytes -= victim.getKey().weight(victim.getValue());
+            DeclarationFile removed = victim.getValue();
             oldest.remove();
+            retained.remove(removed);
+            plans.entrySet().removeIf(entry -> {
+                if (!entry.getKey().contains(removed)) return false;
+                planBytes -= entry.getValue().estimatedBytes();
+                return true;
+            });
             evictions++;
         }
+        trimPlans(maxBytes - bytes - cost, maxEntries);
         files.put(key, file);
+        retained.add(file);
         bytes += cost;
     }
 

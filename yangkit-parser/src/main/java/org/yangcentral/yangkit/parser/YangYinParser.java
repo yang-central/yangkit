@@ -70,12 +70,12 @@ public class YangYinParser {
       Objects.requireNonNull(repository, "repository");
       Objects.requireNonNull(source, "source");
       long generation = YangStatementRegister.getInstance().getGeneration();
-      DeclarationContext context = new DeclarationContext();
+      Map<String, DeclarationFile.Input> inputs = new LinkedHashMap<>();
       for (File file : readOnlyFiles(source)) {
          String name = file.getAbsolutePath();
-         context.addSource(name, repository.load(name, Files.readAllBytes(file.toPath()), generation));
+         inputs.put(name, repository.load(name, Files.readAllBytes(file.toPath()), generation));
       }
-      return compile(context, generation);
+      return compile(inputs, repository, generation);
    }
 
    /** Read a single UTF-8 YANG stream. As with parse, this method closes the input. */
@@ -91,9 +91,9 @@ public class YangYinParser {
          int count;
          while ((count = stream.read(block)) != -1) bytes.write(block, 0, count);
       }
-      DeclarationContext context = new DeclarationContext();
-      context.addSource(source, repository.load(source, bytes.toByteArray(), generation));
-      return compile(context, generation);
+      Map<String, DeclarationFile.Input> inputs = new LinkedHashMap<>();
+      inputs.put(source, repository.load(source, bytes.toByteArray(), generation));
+      return compile(inputs, repository, generation);
    }
 
    /** Source names determine diagnostics and parse-result keys, not cache identity. */
@@ -102,16 +102,17 @@ public class YangYinParser {
       Objects.requireNonNull(repository, "repository");
       Objects.requireNonNull(sources, "sources");
       long generation = YangStatementRegister.getInstance().getGeneration();
-      DeclarationContext context = new DeclarationContext();
+      Map<String, DeclarationFile.Input> inputs = new LinkedHashMap<>();
       for (Map.Entry<String, String> entry : sources.entrySet()) {
          String name = entry.getKey();
-         context.addSource(name, repository.load(name, entry.getValue().getBytes(StandardCharsets.UTF_8), generation));
+         inputs.put(name, repository.load(name, entry.getValue().getBytes(StandardCharsets.UTF_8), generation));
       }
-      return compile(context, generation);
+      return compile(inputs, repository, generation);
    }
 
-   private static YangSchemaContext compile(DeclarationContext context, long generation) {
-      YangSchemaContext schema = context.compile();
+   private static YangSchemaContext compile(Map<String, DeclarationFile.Input> inputs, YangSourceRepository repository,
+                                            long generation) throws IOException {
+      YangSchemaContext schema = repository.compile(inputs);
       checkRegistry(generation);
       return schema;
    }

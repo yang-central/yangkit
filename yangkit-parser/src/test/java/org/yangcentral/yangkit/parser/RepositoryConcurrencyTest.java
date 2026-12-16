@@ -2,11 +2,16 @@ package org.yangcentral.yangkit.parser;
 
 import org.junit.jupiter.api.Test;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.model.impl.readonly.DeclarationFile;
+import org.yangcentral.yangkit.register.YangStatementRegister;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -51,8 +56,58 @@ class RepositoryConcurrencyTest {
             assertSame(text, gate.load("again", MODEL).getModules().get(0).getOriginalString());
             assertEquals(2, gate.attempts.get());
             assertEquals(1, gate.repo.stats().entries);
+            assertEquals(1, gate.repo.stats().plans);
+            assertEquals(1, gate.repo.stats().grammarHits);
         } finally {
             gate.resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void clearingDuringGrammarBuildDetachesOwnerAndWaiter() throws Exception {
+        YangYinParser.compileReadOnly(Collections.singletonMap("init", MODEL));
+        YangSourceRepository repo = new YangSourceRepository(2, 1 << 20);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        // Block the first attachment, after file loading and grammar reservation.
+        LinkedHashMap<String, DeclarationFile.Input> inputs = new LinkedHashMap<String, DeclarationFile.Input>() {
+            @Override
+            public void forEach(BiConsumer<? super String, ? super DeclarationFile.Input> action) {
+                entered.countDown();
+                try {
+                    assertTrue(resume.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                super.forEach(action);
+            }
+        };
+        inputs.put("old", repo.load("old", MODEL.getBytes(StandardCharsets.UTF_8),
+                YangStatementRegister.getInstance().getGeneration()));
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<YangSchemaContext> owner = executor.submit(() -> repo.compile(inputs));
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            Future<YangSchemaContext> waiter = executor.submit(() ->
+                    YangYinParser.compileReadOnly(Collections.singletonMap("waiter", MODEL), repo));
+            long start = System.nanoTime();
+            while (repo.stats().grammarJoins == 0 && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5)) {
+                Thread.sleep(1);
+            }
+            assertEquals(1, repo.stats().grammarJoins);
+            repo.clear();
+            assertEquals(0, repo.stats().inFlight);
+            YangSchemaContext fresh = YangYinParser.compileReadOnly(Collections.singletonMap("new", MODEL), repo);
+            resume.countDown();
+            assertEquals("old", owner.get(10, TimeUnit.SECONDS).getModules().get(0).getElementPosition().getSource());
+            assertEquals("waiter", waiter.get(10, TimeUnit.SECONDS).getModules().get(0).getElementPosition().getSource());
+            assertEquals("new", fresh.getModules().get(0).getElementPosition().getSource());
+            assertEquals(1, repo.stats().plans);
+            assertEquals(2, repo.stats().grammarBuilds);
+        } finally {
+            resume.countDown();
             executor.shutdownNow();
         }
     }

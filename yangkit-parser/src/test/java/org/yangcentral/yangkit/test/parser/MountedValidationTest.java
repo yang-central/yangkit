@@ -82,6 +82,12 @@ class MountedValidationTest {
         inspected.setStrictPath(false);
         inspected.getSteps().clear();
         first.addNamespace("private", "urn:private");
+        org.jaxen.SimpleVariableContext variables = new org.jaxen.SimpleVariableContext();
+        variables.setVariableValue("private", "one");
+        first.setVariableContext(variables);
+        assertEquals("one", first.getVariableContext().getVariableValue(null, null, "private"));
+        assertThrows(org.jaxen.UnresolvableException.class,
+                () -> second.getVariableContext().getVariableValue(null, null, "private"));
         assertNull(second.getNamespaceContext().translateNamespacePrefixToUri("private"));
         assertTrue(((YangLocationPathImpl) second.getRootExpr()).isStrictPath());
         assertEquals(2, ((YangLocationPathImpl) a.getMust(0).getXPathExpression().getRootExpr()).getSteps().size());

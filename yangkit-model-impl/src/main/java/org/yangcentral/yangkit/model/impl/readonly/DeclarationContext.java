@@ -43,6 +43,10 @@ public final class DeclarationContext extends YangSchemaContextImpl {
     }
 
     public YangSchemaContext compile() {
+        return new CompiledSchema(prepare(), sources.origins());
+    }
+
+    public GrammarPlan prepare() {
         if (getModules().isEmpty()) {
             throw invalid("Expected a module");
         }
@@ -105,7 +109,7 @@ public final class DeclarationContext extends YangSchemaContextImpl {
         if (!result.isOk()) {
             throw invalid(result.toString());
         }
-        return new CompiledSchema(definitions, getParseResult(), getSchemaNodeChildren(), result, sources);
+        return new GrammarPlan(definitions, getParseResult(), getSchemaNodeChildren(), result, sources);
     }
 
     private void checkHandlers(Declaration d, Map<String, URI> prefixes) {

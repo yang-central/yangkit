@@ -1,7 +1,6 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
 import org.yangcentral.yangkit.base.Position;
-import org.yangcentral.yangkit.base.YangComment;
 import org.yangcentral.yangkit.base.YangElement;
 import org.yangcentral.yangkit.common.api.AbsolutePath;
 import org.yangcentral.yangkit.common.api.XPathStep;
@@ -29,26 +28,9 @@ final class CompiledSchema implements YangSchemaContext, Branch {
     private final List<SchemaNode> roots = new ArrayList<>();
     private final List<List<Module>> importOrder = new ArrayList<>();
 
-    CompiledSchema(Map<MainModule, Declaration> definitions, Map<String, List<YangElement>> parsedFiles,
-                   List<SchemaNode> sourceRoots, ValidatorResult result, SourceIndex sources) {
-        origins = sources.origins();
-        for (Map.Entry<MainModule, Declaration> entry : definitions.entrySet()) {
-            MainModule parsed = entry.getKey();
-            byName.put(parsed.getArgStr(), new ModuleView(this, entry.getValue(), parsed.getOriginalString()));
-        }
-        for (Map.Entry<String, List<YangElement>> source : parsedFiles.entrySet()) {
-            List<Declaration> file = new ArrayList<>();
-            boolean found = false;
-            for (YangElement element : source.getValue()) {
-                if (element instanceof YangComment) file.add(Declaration.capture(element, sources));
-                else if (!found && element instanceof MainModule && definitions.containsKey(element)) {
-                    file.add(definitions.get(element));
-                    found = true;
-                } else throw DeclarationContext.unsupported("Multiple statements in " + source.getKey());
-            }
-            if (!found) throw DeclarationContext.invalid("No main module in " + source.getKey());
-            files.put(source.getKey(), file);
-        }
+    CompiledSchema(GrammarPlan plan, Map<String, String> origins) {
+        this.origins = origins;
+        plan.register(this, byName, files);
         // Register every declaration before linking. Neither file order nor forward references matter.
         for (ModuleView view : byName.values()) view.link();
         Set<Module> remaining = new LinkedHashSet<>(byName.values());
@@ -64,54 +46,13 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         for (ModuleView view : byName.values()) view.bind();
         // Imports may cause the original grammar builder to visit modules in a
         // different order from input files. Keep its root enumeration order.
-        Map<SchemaNode, SchemaNode> mounted = new IdentityHashMap<>();
-        for (MainModule parsed : definitions.keySet()) {
-            Iterator<SchemaNode> views = byName.get(parsed.getArgStr()).getSchemaNodeChildren().iterator();
-            for (SchemaNode node : parsed.getSchemaNodeChildren()) {
-                if (!views.hasNext()) throw DeclarationContext.invalid("Inconsistent module roots");
-                mounted.put(node, views.next());
-            }
-            if (views.hasNext()) throw DeclarationContext.invalid("Missing module roots");
-        }
-        for (SchemaNode source : sourceRoots) {
-            SchemaNode view = mounted.get(source);
-            if (view == null) throw DeclarationContext.invalid("Unmapped schema root");
-            roots.add(view);
-        }
+        plan.orderRoots(byName, roots);
         modifiers.apply();
         for (ModuleView view : byName.values()) view.finish();
         binding = new Bindings(this, targets);
         binding.check();
         binding = null;
-        for (MainModule source : definitions.keySet()) {
-            ModuleView module = byName.get(source.getArgStr());
-            for (Import link : source.getImports()) {
-                ImportView target = (ImportView) module.getImportByPrefix(link.getPrefix().getArgStr());
-                for (YangStatement user : link.getReferencedBy()) {
-                    // Uses and generic extensions are already indexed while binding mounts.
-                    if (!(user instanceof Uses || user instanceof YangUnknown)) {
-                        target.record(sources.locate(user, byName));
-                    }
-                }
-                target.finish();
-            }
-        }
-        if (result.getRecords() == null) return;
-        for (ValidatorRecord<?, ?> record : result.getRecords()) {
-            // Never keep a warning's parser statement (and thereby the entire build graph).
-            if (!(record.getBadElement() instanceof YangStatement)) {
-                throw DeclarationContext.unsupported("Cannot detach diagnostic " + record);
-            }
-            YangStatement bad = sources.locate((YangStatement) record.getBadElement(), byName);
-            ValidatorRecordBuilder<Position, YangStatement> copy = new ValidatorRecordBuilder<>();
-            copy.setBadElement(bad);
-            copy.setErrorPath(bad.getElementPosition());
-            copy.setSeverity(record.getSeverity());
-            copy.setErrorTag(record.getErrorTag());
-            copy.setErrorAppTag(record.getErrorAppTag());
-            copy.setErrorMessage(record.getErrorMsg());
-            warnings.add(copy.build());
-        }
+        plan.finish(byName, warnings);
     }
 
     void checkWhen(NodeView node) {

@@ -55,6 +55,8 @@ public final class DeclarationFile {
         return bytes;
     }
 
+    List<Declaration> roots() { return roots; }
+
     public long estimatedBytes() { return weight; }
 
     public Input newInput() { return new Input(this, null); }
@@ -88,7 +90,7 @@ public final class DeclarationFile {
                 if (elements.get(i) instanceof MainModule) {
                     MainModule module = (MainModule) elements.get(i);
                     module.setOriginalString(file.text);
-                    index.bind(file.roots.get(i), source);
+                    index.bind(file.roots.get(i), source, file);
                     target.addModule(module);
                 }
             }
