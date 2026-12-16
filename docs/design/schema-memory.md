@@ -1,0 +1,439 @@
+# YangKit Schema 内存重构设计
+
+| 项目 | 内容 |
+|---|---|
+| 状态 | 首批基础改动已实施，见第 9.4 节。共享编译入口、模板与视图仍为设计方案 |
+| 基线 | YangKit 1.7.0，`main` 提交 `1dfb9338` |
+| 开发分支 | `codex/schema-memory`，完成兼容性和稳定性验收后再考虑合入 `main` |
+| 适用范围 | YANG/YIN 解析、模型构建、Schema 查询、XPath、数据校验及各编码模块 |
+| 首要场景 | 同一大型 grouping 挂载到数百个业务节点，界面生成器完整遍历并长期持有节点 |
+| 第二场景 | 多厂商、多版本设备的独立 SchemaContext 包含大量相同的模块 |
+
+[设计决策](#1-设计决策) · [测量基线](#2-现状与基线) · [对象所有权](#3-目标结构与对象所有权) · [构建算法](#4-构建与校验算法) · [界面兼容](#5-对外接口与界面生成) · [校验与并发](#6-校验与并发) · [跨上下文共享](#7-跨-schemacontext-的复用) · [验收](#8-验证计划与发布条件) · [实施与回退](#9-实施顺序与回退)
+
+## 1. 设计决策
+
+**保留完整的逻辑 Schema 树，让重复挂载的节点共享不可变定义，每个挂载位置只保留轻量实例及局部差异。** 先在单个 `YangSchemaContext` 内解决 `uses` 的深拷贝，再把无上下文依赖的声明共享到多个 Context。
+
+界面生成器仍然可以从业务节点一路访问适配操作、请求、参数和枚举，读取多语言扩展、约束与默认值。两个挂载位置可以显示同一种输入控件，但必须有各自的路径、数据绑定和校验结果。既有 YANG 文件、JSON/XML 数据结构和界面遍历代码无需为了节省内存而改写。
+
+首版为每个逻辑 Schema 节点分配稳定的轻量对象。即使界面保留所有这些对象，也不能因此恢复出所有深拷贝。延迟创建只用于可丢弃的派生信息。实现必须同时满足以下约束。
+
+1. **结构完整。** 保留节点种类、顺序、可见性、虚拟节点、声明来源和各类子节点查询的差异。
+2. **实例独立。** 一个挂载位置的 refine、augment、deviation、父链、特性和 XPath 绑定不会修改另一位置。
+3. **校验及时。** 所有原本能在 Schema 校验期发现的问题仍在该阶段报告，即使业务从未访问出错节点。
+4. **可回收。** 缓存不能通过父节点、错误记录、XPath 或插件反向持有已释放的 Context。
+5. **可退出。** 在现有可变接口和插件尚未全部适配时，保留原构建模式。共享模式先显式启用，禁止在运行中悄悄改变对象语义。
+
+### 1.1 方案取舍
+
+| 方案 | 判断与原因 |
+|---|---|
+| 将适配子树改成 anydata | 外层 Schema 遍历到此结束，界面需要额外解析载荷 Schema。还会改变文档边界、路径和部分编码行为。排除 |
+| 集中存储适配信息，业务节点引用模板 ID | 需要迁移现有数据和界面绑定，排除 |
+| 首次访问时再执行原有 clone | 完整遍历会使全部克隆常驻，Schema 校验本身也可能触发展开，排除 |
+| 跨位置共享现有 Module、Leaf 或 YangContext | 这些对象持有可变父链、构建状态和绑定结果，会串用上下文，排除 |
+| 仅共享字符串、URI 和空集合 | 可独立实施和度量，无法消除重复构建的语句树 |
+| 不可变定义、轻量实例、稀疏差异 | 保留模型可见性和路径，优先实施。代价是需要拆分当前混合在 Statement 中的职责 |
+
+## 2. 现状与基线
+
+### 2.1 从文件到堆对象
+
+| 代码入口 | 当前行为 | 重构切入点 |
+|---|---|---|
+| [YangYinParser](../../yangkit-parser/src/main/java/org/yangcentral/yangkit/parser/YangYinParser.java) | 解析文件，将元素存入 parseResult，模块保留原始文本 | 将文件内容与本次加载的来源信息分开。parseResult 与 Module 可以引用同一对象，不能按两份深拷贝估算 |
+| [YangSchemaContextImpl.validate](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/schema/YangSchemaContextImpl.java) | 构建依赖，清理变化模块，设置 Context，执行 init、build、validate、afterValidate | 保留阶段边界，分离可变构建过程与可发布结果 |
+| [UsesImpl.buildSelf](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/stmt/UsesImpl.java) | GRAMMAR 解析 grouping，SCHEMA_BUILD 克隆数据定义、action 和 notification，重新初始化和构建，随后处理局部 augment 和 refine | 对符合条件的挂载创建实例，沿用现有目标解析和诊断顺序 |
+| [YangStatementImpl.clone / initChildren](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/stmt/YangStatementImpl.java) | 递归构造子语句，记录 clonedBy，为子语句建立 YangContext | 共享声明内容，按位置解析所属语句、上下文和来源 |
+| [SchemaNodeSupport](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/stmt/SchemaNodeSupport.java) | 保存父节点、树类型和支持状态，构造绝对路径时复制祖先路径 | 路径前缀共享，按需生成完整步骤 |
+| [SchemaNodeContainerImpl](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/stmt/SchemaNodeContainerImpl.java) | 分别处理原始子节点、数据子节点、树节点及生效子节点 | 同一组实例支持多种遍历，保留顺序与过滤规则 |
+
+### 2.2 重复挂载的放大效应
+
+在本地九模块样本中，适配 grouping 内部还包含操作、检查、四种 API 操作及脚本等嵌套 grouping。外层 167 处挂载最终产生 668 处 API 内容挂载和 1,336 处脚本挂载。下表通过在临时副本中仅改变外层挂载数量测得。样本不随仓库分发。
+
+| 外层挂载数 | SchemaNode | DataNode | Uses | 校验后堆增量 |
+|---:|---:|---:|---:|---:|
+| 0 | 394 | 382 | 10 | 1.49 MiB |
+| 1 | 565 | 537 | 25 | 1.99 MiB |
+| 167 | 28,951 | 26,267 | 2,515 | 55.63 MiB |
+
+按 `getSchemaNodeChildren()` 递归，计入虚拟节点，分别用 DataNode、Uses 接口分类。每处挂载增加 171 个 Schema 节点，其中 155 个为数据节点。167 处共增加 25,885 个数据节点，占总数约 98.5%。这里统计的是模型节点，与设备实际填写了多少条适配数据无关。
+
+完整样本的进程堆直方图中约有 14.6 万个 YangContext、45.7 万个 ArrayList、6.7 万个 DefaultYangUnknown 和 1.85 万个 TypeImpl。直方图包含进程其他对象，只适合定位分配热点。之前的临时实验中，复用模块命名空间和重复字符串后仍需约 55.09 MiB。相比之下，同样的两项实验让 App6 的 31 套相同 Context 从 172.57 MiB 降到 101.14 MiB。两个负载需要分别验收。
+
+### 2.3 界面完整遍历基线
+
+使用 JDK 17、G1、`-Xms256m -Xmx1g`，三个独立 JVM 各用单挂载版本预热三次。记录 GC 后已用堆相对预热基线的增量，取三个进程的中位数。此次实验与上表独立运行。
+
+| 采样时刻 | 堆增量中位数 |
+|---|---:|
+| 解析并校验完毕 | 55.03 MiB |
+| 首次完整遍历，保留全部 26,267 个 DataNode 引用 | 55.15 MiB |
+| 再遍历十次，继续保留首次引用 | 55.15 MiB |
+
+模拟程序从 Context 递归调用 `getDataNodeChildren()`，读取标识、路径步骤、config、mandatory、活跃状态、描述、两层扩展、类型、限制、有效默认值、must 和 when。当前开销在首次遍历前已基本发生。上述数字是实验性堆估算，不等同于独占保留大小、峰值或真实界面总内存。实际界面联调仍是发布条件。
+
+## 3. 目标结构与对象所有权
+
+```mermaid
+flowchart TD
+    Source["源文件内容"] --> Decl["不可变模块声明"]
+    Decl --> Group["Grouping 定义及嵌套引用"]
+    Group --> PlanA["Context A 的绑定模板"]
+    Group --> PlanB["Context B 的绑定模板"]
+    PlanA --> A1["挂载 A1"]
+    PlanA --> A2["挂载 A2"]
+    PlanB --> B1["挂载 B1"]
+    A1 --> V1["A1 的类型化节点视图"]
+    A2 --> V2["A2 的类型化节点视图"]
+    B1 --> V3["B1 的类型化节点视图"]
+    A2 --> Patch["仅 A2 的差异"]
+```
+
+图中箭头表示构建过程。运行时由实例持有模板引用，共享定义不保存使用者列表。**跨 Context 共享的上限是无绑定的不可变声明。** 首版的绑定模板只在一个 Context 的一次成功构建内复用。
+
+| 拟议对象 | 作用域 | 保存的信息 | 禁止保存的信息 |
+|---|---|---|---|
+| SourceBlob | 有界源仓库 | 内容摘要、原始内容、编码信息 | 设备、业务会话、加载路径、Context |
+| ModuleDefinition / StatementDefinition | 同一解析配置 | 关键字、参数、源位置偏移、顺序、子语句索引、扩展声明 | ModuleImpl、上下文、反向引用、校验记录 |
+| GroupingTemplate | Context 构建版本 | 局部节点编号、声明引用、嵌套模板边、局部名称索引和位置无关的处理结果 | 具体挂载父节点、文档、可变 XPath 求值器 |
+| GroupingInstance | 一次 uses 出现位置 | 模板、实际父节点、使用处命名空间、上级实例、独立覆盖表 | 其他位置的状态 |
+| LeafView、ListView、ContainerView 等 | 一个逻辑出现位置 | 所属实例、局部编号、实际父链或父索引 | 深拷贝的声明子树、每节点完整路径数组 |
+| BuildSession | 一次构建 | 阶段结果、依赖图、待处理修改、校验临时状态 | 发布后的长期反向引用 |
+| EvaluationSession | 一次数据校验或求值 | 当前文档、上下文节点、变量、求值栈 | 进入共享模板或全局缓存的文档引用 |
+
+### 3.1 身份、路径与嵌套挂载
+
+声明身份由模块内容、解析配置和文件内声明编号确定。实例身份由 Context 构建版本、挂载链及模板内编号确定。相同 QName 或相同声明均不足以识别一个实例。编号仅在所属构建版本内有效，不能持久化为设备标识。
+
+例如同一适配定义被挂到 `/service/a` 和 `/service/b`，每处又分别在 `create` 和 `update` 中引用同一个请求定义。四个 `request/url` 共用一份声明，但有四个实例。对其中一个实例的修改须精确定位到该次嵌套挂载。模板中保留嵌套 uses 边，不把子模板展开并复制到每个父模板中。
+
+同一构建版本内，同一位置经枚举、QName 查找、路径查找获得同一 SchemaNode 对象。不同位置返回不同对象。保留原有 equals、hashCode 和祖先判断契约，禁止依据业务相等性合并实例。实现时使用按编号排列的实例数组或等价结构，避免为每个位置分配 HashMap。不同实例之间只共享不可变内容。
+
+### 3.2 内存预算
+
+设 G 为一个模板的声明及辅助语句总数，N 为其逻辑 Schema 节点数，K 为挂载次数，D 为全部实例的差异量。嵌套结构按最终出现次数计数。
+
+- 旧实现的主要开销接近 `K × 完整语句树(G)`，外加每个节点的路径和绑定状态。
+- 新实现预算为 `共享定义(G) + K × 轻量节点(N) + 差异(D) + 必需的绑定和索引`。
+- 完整遍历的时间和稳定节点实例数仍随逻辑节点数增长。每个位置都存在独立修改时，D 也会增大。
+
+以 26,267 个数据节点为例，若每个实例自身为 32～64 字节，合计约 0.8～1.6 MiB。这仅是预算假设，未含虚拟节点、索引、定义、诊断、路径和集合。实现后用堆直方图与对象引用分析验证，不将该估算当作整体内存承诺。
+
+## 4. 构建与校验算法
+
+### 4.1 沿用现有阶段
+
+以 [BuildPhase](../../yangkit-model-api/src/main/java/org/yangcentral/yangkit/base/BuildPhase.java) 和现有调用点为准。尽管枚举中存在 SCHEMA_EXPAND，当前 uses 的主要克隆入口在 SCHEMA_BUILD。迁移时不根据阶段名称擅自调整执行顺序。
+
+| 阶段 | 新实现职责 |
+|---|---|
+| 解析与 init | 建立声明顺序、源码映射、局部作用域和声明编号。跨 Context 共享尚未启用时，先从本 Context 的原始声明生成模板 |
+| LINKAGE | 按本次模块集合解析 import、include、belongs-to 和 revision，区分实现模块与仅导入模块 |
+| GRAMMAR | 按定义位置解析 grouping、typedef、扩展等引用，保留引用计数和未使用告警。用访问栈检测循环，区分重复引用与递归 |
+| SCHEMA_BUILD | 对已支持的 uses 创建挂载实例，注册逻辑子节点并检查冲突。按现有顺序解析局部 augment、refine 的目标 |
+| SCHEMA_EXPAND / SCHEMA_MODIFIER | 保持现有处理顺序和依赖关系，把影响具体目标的变更记入对应实例，检查外部 augment、deviation 和冲突 |
+| SCHEMA_TREE | 完成树类型、父链、路径连接、可见性及位置相关索引。虚拟节点继续保留自身的特殊路径语义 |
+| validate / afterValidate | 检查全部位置相关约束、引用与告警，按现有顺序收集结果。校验失败不发布新版本 |
+
+上表描述阶段职责。现有 Context 逐模块调用 build，ImportImpl 还会在 LINKAGE 中递归推进被导入模块，IncludeImpl 的处理依赖 YANG 版本。首版保留调度方式。建立模板前检查所需声明及其词法依赖是否已就绪，使用构建中的访问栈识别循环。全局按阶段调度的提案需先验证循环依赖、子模块、不同模块输入顺序及诊断顺序。
+
+### 4.2 模板构建和挂载
+
+以下伪代码描述控制流，不是新增的公共 API。
+
+```text
+bindUses(uses, parent, session):
+    grouping = resolveInDeclarationScope(uses)
+    plan = session.templateFor(grouping, lexicalScope)
+    instance = newInstance(plan, parent, uses, session)
+    for entry in plan.entriesInSourceOrder:
+        if entry is nestedUses:
+            bindUses(entry, instance.virtualParentFor(entry), session)
+        else:
+            registerTypedView(instance, entry)
+    resolveLocalTargetsInExistingOrder(instance, uses)
+    return instance
+```
+
+模板只保存可证明与位置无关的计算。若处理结果依赖某项绑定，要么把依赖明确纳入本次模板键，要么留到挂载阶段。首版优先选择后者。遇到跨模块 uses 时，分别保留声明处的词法作用域与实际生效的节点命名空间。外层已提供的命名空间要传递给嵌套挂载，不能直接照搬 grouping 所属模块的命名空间。
+
+模板禁止折叠挂载命名空间、SchemaTreeType、祖先 config 和 feature 活跃状态。按局部名称索引候选集合，在挂载时核对 QName。augment 指向 choice 时，简写 case 的合成、插入与冲突检查都在实例上进行。单文件解析阶段保留扩展的原始前缀和名称，由 Context 解析导入关系后再绑定扩展类型。
+
+模板编译不产生具体父链。构建器按现有顺序注册节点，保留 uses、augment、choice、case 等边界。不能先把全部节点拍平成一个 QName 字典，否则会丢失同名冲突、顺序及路径信息。挂载期间发现错误，保留错误所指的源码声明和挂载链，清理未发布的临时状态。
+
+### 4.3 差异覆盖与写入
+
+局部处理按“共享的声明值 → 本位置按阶段应用的合法变更 → 继承及最终有效值”计算。原有校验规则决定变更是否合法，禁止以最后一次写入覆盖冲突。覆盖表以实例内局部编号索引，无差异时不分配。属性需要区分未覆盖、显式赋值和显式删除，子节点需要记录插入顺序与移除状态。
+
+| 场景 | 实施方法 | 需要验证 |
+|---|---|---|
+| A、B 使用同一 grouping，只有 B refine mandatory | 仅 B 保存 mandatory 变更 | A 的声明、有效值和界面必填标志不变 |
+| grouping 内部固定的 uses augment | 模板保存追加定义和相对目标，挂载时确认解析结果 | 每次挂载只追加一次，命名空间正确 |
+| 外部模块仅 augment A | 在 A 的子节点差异中登记新增节点和来源模块 | B 不可见，原始、数据、生效子节点视图均符合旧行为 |
+| deviation 删除默认值或标记不支持 | 在目标实例区分删除与继承，按现有规则处理可见性 | 不影响其他 Context，仍能追踪声明来源 |
+| 嵌套 uses 中同一模板被引用两次 | 两个挂载实例各持有局部编号空间 | 修改 create 不改变 update |
+| 修改影响大量子树且尚无等价实现 | 在构建前选择兼容模式，记录原因 | 不允许半套共享结果发布后再原地切换 |
+
+仅构建器可写差异表。完成校验后冻结，变化通过下一次构建发布。首版不承诺对已发布共享视图进行任意的原地写入。
+
+## 5. 对外接口与界面生成
+
+### 5.1 类型与遍历契约
+
+保留 [SchemaNode](../../yangkit-model-api/src/main/java/org/yangcentral/yangkit/model/api/stmt/SchemaNode.java)、[SchemaNodeContainer](../../yangkit-model-api/src/main/java/org/yangcentral/yangkit/model/api/stmt/SchemaNodeContainer.java) 和 [YangStatement](../../yangkit-model-api/src/main/java/org/yangcentral/yangkit/model/api/stmt/YangStatement.java) 的公共签名。视图按实际角色实现接口。叶子实现 Leaf，列表实现 YangList，uses 仍实现 Uses 和 VirtualSchemaNode。通用代理若改变 `instanceof` 结果，会让界面和编解码器选错分支。
+
+| 调用 | 必须保留的行为 |
+|---|---|
+| `getSchemaNodeChildren()` | 枚举直接 Schema 子节点，保留 uses、augment 等虚拟节点以及原有顺序 |
+| `getDataNodeChildren()` | 按现有规则穿过虚拟节点、choice 和 case，返回数据节点。对应单节点查询与枚举一致 |
+| `getTreeNodeChildren()` | 按 TreeNode 的规则下钻，不直接复用数据子节点列表 |
+| `getEffectiveSchemaNodeChildren(ignoreNamespace)` | 处理活跃状态、命名空间、虚拟节点以及参数的两种取值 |
+| `getSubElements()`、`getEffectiveSubStatements()` | 区分声明结构与生效语句，保留各实现对默认值、扩展、子节点及顺序的处理 |
+| `getParentStatement()`、`getParentSchemaNode()`、`getClosestAncestorNode()` | 分别体现语句所有权、Schema 父链和最近有效祖先，不能合并成同一个指针语义 |
+| `getRefGrouping()`、`clonedBy()`、`getElementPosition()` | 按旧实现提供本 Context 中的来源对象和可用位置信息。内部额外保留声明与挂载来源用于诊断 |
+
+视图直接实现模型接口，不继承 YangStatementImpl 的可变对象图。对稳定 SchemaNode 身份使用实例数组。内部按出现位置标识查找，不能用结构相等性替代。路径前缀优化仍使用原 SchemaPathImpl 类族，保持既有按步骤比较的行为，包括相同步骤的绝对和相对路径。对历史相等性缺陷单独测试和评审。
+
+首版不新增必须由第三方实现的接口方法。直接强转到 LeafImpl 等具体类、通过反射访问字段或在读取时修改语句的插件需要单独盘点。无法证明兼容的插件使用原构建模式。面向 UI 的模板标识可在后续作为可选能力提供，模板标识本身不能用作表单数据的键。
+
+### 5.2 如何共享非 Schema 语句
+
+以 `Leaf.getType()` 为例，返回值 Type 也是 YangStatement。它能访问父语句、上下文和派生类型。直接把模板中的同一个 TypeImpl 返回给所有位置会暴露错误的父节点。采用以下分层。
+
+1. 模板保存类型名、枚举顺序、范围、模式、描述和扩展等不可变数据。依赖 typedef、identity 或前缀解析的部分保留本 Context 的绑定。
+2. 返回的 Type、Description、Default、YangUnknown 等使用带所属位置的轻量语句视图。子语句继续沿此位置导航，不能跳到模板的第一个实例。自定义扩展只有在解析和运行时行为已适配后才能走此路径。
+3. 默认按需包装非 Schema 元数据，模型不缓存每次 UI 访问产生的包装对象。确需身份稳定的引用只能按实例和局部编号复用，并单列预算。隐含的 mandatory 和 require-instance 也应使用轻量默认值视图，避免每次访问重复 init 和 build。对按值返回的路径步骤和临时列表，不在模型中永久保存查询结果。单列统计元数据视图数量，避免一次 UI 扫描后重新常驻数万套上下文和集合。
+4. `getContext()` 仍需返回具体的 [YangContext](../../yangkit-model-api/src/main/java/org/yangcentral/yangkit/base/YangContext.java)。在共享模式中为其增加只读实现或内部只读分支，按需取得 self、当前模块、grouping、命名空间和词法父作用域。查找共享作用域表，不能因调用空缓存 getter 而逐语句创建六张表。所有可达集合和嵌套对象一并审计。
+
+声明内多语言信息可共用，界面计算有效标签时仍需检查当前位置的语言、有效描述和覆盖。若应用长期保留每个元数据视图，额外占用计入高负载测试，不能依赖垃圾回收掩盖。
+
+**运行时类型绑定**还需穿透 Type 接口。模板中只保留以下各项的位置无关部分。
+
+| 属性 | 共享模式绑定规则 |
+|---|---|
+| leafref、typedef 引用和 union 分支 | Type.getRestriction() 及 Union.getActualTypes() 返回本位置的绑定，LeafRef.getReferencedNode() 指向本实例目标。校验和各 Codec 查询同一结果 |
+| key、unique | 按列表实例解析实际叶子和 isKey 状态。跨嵌套挂载的引用保留挂载链，不能仅凭单个模板编号查找 |
+| 继承或显式 default | 保存原始参数。按当前类型和前缀环境解码，禁止将解码值写回共享 typedef 声明 |
+
+### 5.3 一个可验收的界面场景
+
+给定以下省略模块头的示例。
+
+```yang
+grouping adapter {
+  container request {
+    leaf url {
+      type string;
+      description "Request URL";
+    }
+  }
+}
+
+container a {
+  uses adapter;
+}
+
+container b {
+  uses adapter {
+    refine "request/url" {
+      mandatory true;
+    }
+  }
+}
+```
+
+| 观察点 | A | B |
+|---|---|---|
+| 表单字段路径，省略命名空间 | `/a/request/url` | `/b/request/url` |
+| 控件依据 | string、Request URL | string、Request URL |
+| 必填 | 否 | 是 |
+| 声明来源 | adapter 中的 url | 同一声明 |
+| 当前位置的父节点 | A 的 request | B 的 request |
+
+界面连续两次生成同一表单，字段顺序和路径必须一致。分别给 A、B 输入不同 URL 后，序列化、反序列化和重新生成界面都必须维持两个独立值。删除 B 的必填值应定位到 B。再以第二套 Context 禁用某一特性，第一套表单不得变化。特性场景使用另带 if-feature 的测试变体。
+
+### 5.4 路径与可变 API
+
+[SchemaPathImpl](../../yangkit-model-impl/src/main/java/org/yangcentral/yangkit/model/impl/schema/SchemaPathImpl.java) 使用步骤栈，当前子路径会复制父路径的步骤。共享模式内部用不可变的父路径引用和末级 QName 表示路径。获取步骤时按根到叶顺序生成结果，查找可直接沿父链或已有索引进行。维持虚拟节点的既有规则，包括 UsesImpl 不提供绝对路径的行为。路径构造、比较、哈希、相对路径和跨模块 QName 均需差分测试。
+
+现有 `SchemaPath.addStep()`、`Leaf.setType()`、`YangStatement.addChild()`、`setContext()`、`clear()` 等允许修改。共享模式的内部路径不得通过对外返回值被修改。需要可变路径时返回脱离内部存储的副本。已发布节点的写方法须明示拒绝，不能静默忽略。只读集合还要覆盖迭代器删除、Map.Entry 写入等间接写入。需要编辑模型的调用者继续使用可变模式。
+
+| 拟议模式 | 入口与生命周期 | 可变性 |
+|---|---|---|
+| LEGACY | 现有 parse、增删模块、validate、修改后再校验 | 保持当前契约，首版默认 |
+| SHARED_READ_ONLY | 新增显式编译入口，输入源和选项，返回成功的只读 Context 或失败诊断 | 构建期内部可写，发布后仅查询。再次 validate 返回本版本的等价结果，编辑时构建新版本 |
+
+共享模式中 getParseResult() 返回按原文件来源组织的只读映射，元素按需投影。getReferencedBy() 返回本版本中完整有序的引用视图，内部用紧凑的出现位置记录，不截断为代表节点。clearValidateResult() 抛出 UnsupportedOperationException。原模式的可变接口保持不变。
+
+新入口与现有解析入口分开，避免提前返回尚未校验的半成品。构建失败时应区分模型无效和功能暂不支持，模型错误不触发自动降级。禁止通过开关改变已发布对象的可变性。若未实现既有写入契约，合入主线也不能把只读模式设为现有 API 的默认值。
+
+## 6. 校验与并发
+
+### 6.1 校验按依赖划分
+
+| 层次 | 例子 | 结果保存与复用 |
+|---|---|---|
+| 声明与模板 | 局部关键字、参数格式、重复定义、可独立确定的约束 | 可复用无实例引用的检查结果。若旧实现为多个位置分别报告，按各位置重建诊断 |
+| Context 绑定 | 导入版本、typedef、identity、扩展策略、特性集合 | 仅当前构建版本使用 |
+| 每次挂载 | 命名冲突、继承 config、key、unique、leafref 目标、XPath 可达性、action 和 notification 的位置限制 | 在 Schema 校验完成前检查全部位置，保存必要的目标引用和差异 |
+| 数据文档 | when、must、实际 leafref 值、基数、类型、默认值和跨节点约束 | 每份数据独立求值，禁止把数据对象放回模板 |
+
+对于 `../mode`、`current()` 或指向外部祖先的路径，表达式文本相同也可能指向不同目标。只有无状态且不可变的语法表示可以共享。当前 [YangXPathImpl](../../yangkit-xpath-impl/src/main/java/org/yangcentral/yangkit/xpath/impl/YangXPathImpl.java) 可写入 XPath 上下文、变量和求值类型，[YangDataImpl](../../yangkit-data-impl/src/main/java/org/yangcentral/yangkit/data/impl/model/YangDataImpl.java) 也存在上下文传递。现有实现继续复用每个表达式已有的编译结果和静态绑定，每次普通求值单独创建 YangContextSupport。current() 使用本次输入，嵌套求值不覆盖外层模式。调用方显式传入的 YangContext 仍由调用方管理。函数按版本初始化一次。这个修复没有赋予任意扩展、变量表或运行中修改绑定的操作并发安全性。未来跨实例复用表达式前，还需验证语法树、前缀和求值器没有隐藏的可变状态。
+
+错误记录保留 severity、error tag、业务错误码、目标、原始文件位置和可用路径。挂载链作为附加诊断，不能让每条警告长期持有整套构建会话。现有有效样本也会产生警告，因此测试应比较错误与警告的内容、次数和顺序，不能只比较 `isOk()`。
+
+### 6.2 发布和回收
+
+1. 使用独立 BuildSession 生成新版本。构建中的对象不得被查询线程看到，失败时释放临时图和失败缓存项。
+2. 校验完成后冻结声明、差异、索引和对外可达的内部状态。每次成功构建生成全新的 Context，由持有方原子替换引用，旧节点通过 getContext() 反查仍回到旧 Context。每次请求固定持有一个版本，禁止在同一遍历中切换。
+3. 查询仅访问已发布对象。懒计算若必须缓存，只能发布完整的不可变结果。避免按线程永久保存文档、插件或 Context。
+4. 旧版本允许现有文档和界面继续读取。释放这些引用后，旧版实例、索引、诊断和求值器应可回收。共享声明的生命周期由仓库容量与活跃使用者决定。
+
+不把只读 Schema 等同于线程安全的 Codec。并发测试须使用独立文档和求值会话，并审计每个 Codec 中的可变请求状态。首版不向多个线程承诺同一个可变编解码器实例可并发调用。
+
+## 7. 跨 SchemaContext 的复用
+
+### 7.1 缓存键和失效
+
+| 缓存 | 键的组成 | 变更行为 |
+|---|---|---|
+| 文件内容 | 原始字节 SHA-256、字节长度，必要时核对内容 | 同名同 revision 但内容不同必须分开。路径不同但内容相同可复用，诊断沿用各自来源 |
+| 不可变声明 | 文件内容键、YANG/YIN 格式、编码与实际影响解析的选项、解析器及扩展注册版本 | 扩展处理器无法给出稳定版本或依赖外部状态时，关闭相应声明共享 |
+| 绑定模板 | 当前构建版本、声明编号、词法作用域、任何已折叠的绑定条件 | 随 Context 版本释放。位置相关结果不能仅按 grouping 名缓存 |
+| 实例及诊断 | 当前版本和挂载身份 | 不进入跨 Context 仓库 |
+
+模块名与 revision 用于依赖选择，单独使用它们无法区分厂商改写内容。YANG Library、子模块、导入解析结果、feature、deviation、实现状态和宽松校验选项均由各 Context 处理。若某个选项还影响了解析，必须同时加入声明键。变更任一依赖时，首版重新构建整个受影响的 Context，后续再评估增量构建。
+
+### 7.2 容量与并发加载
+
+仓库由调用方或服务实例拥有，按估算字节容量和条目数限制，支持关闭缓存及主动清理。首次加载同一键只安排一个解析任务。并发请求共享完成结果。失败移除占位项，等待者收到同一失败原因，后续允许重试。可以用 putIfAbsent 注册 CompletableFuture，在锁外解析，异常时按键和原任务对象有条件移除。任务只解析本文件，禁止在锁中递归解析 import 或等待依赖任务。缓存逐出只释放仓库引用，活跃实例仍然有效。容量上限无法限制仍被业务持有的活跃模型，需分别监控。
+
+SourceBlob 优先持有原始字节，按确定的字符集和格式解码。单独验证 YANG 默认字符集、换行归一化和 YIN 原始文本的历史行为。原始文本通过 SourceBlob 复用，保留 `Module.getOriginalString()`、文档模块文本查询及源码定位。首版不建立全局 Module 或 SchemaContext 单例池，也不依赖全局字符串驻留。只有验证只读生命周期、插件和 XPath 并发安全后，才单独评估整套相同模型集合的复用。
+
+## 8. 验证计划与发布条件
+
+### 8.1 可公开复现的测试模型
+
+仓库测试不能依赖私有文件。先在解析器测试资源中增加匿名模型生成器，保持声明数量、嵌套深度和重复率可控。固定输入与生成顺序，在旧实现保存结构快照，两个模式共用同一份输入。以下是生成器规格。
+
+- 基础模块定义 `operation`，包含 1 个请求容器、31 个直接叶子，以及各引用一次 script 的 before、after 容器，每个 script 提供 1 个叶子。合计 36 个数据节点，覆盖枚举、默认值、相对 when 和两层多语言扩展。
+- `adapter` 包含一个列表，列表内含键叶子、模式叶子和四个操作容器，每个容器 `uses operation`。另在列表内放 4 个普通叶子。合计 `1 + 2 + 4 × (1 + 36) + 4 = 155` 个数据节点。每处挂载有 15 个 uses，包括 adapter、common、attributes、4 个 operation 和 8 个 script。
+- 使用模块默认声明 167 个业务容器，只改变其中前 K 个容器是否 `uses adapter`。K 取 0、1、10、50、167。额外生成 500、1,000 个容器的压力组，分别与自身无挂载版本比较。每组应恰好增加 `155 × K` 个数据节点。
+- 另生成带跨模块嵌套、外部目标、refine、augment、deviation 和无效引用的变体。结构计数按每个变体单独计算。禁止把匿名模型的内存结果当作第 2 节样本的结果。
+
+### 8.2 差分测试
+
+在独立进程中为同一输入运行两个模式，输出有序快照。键包含模块、命名空间、声明位置和完整挂载链，虚拟节点没有绝对路径时使用父链与声明序号。避免按 QName 排序掩盖顺序错误。每个差异必须能定位到具体挂载、字段和两个取值。
+
+| 测试组 | 最少覆盖项 | 通过条件 |
+|---|---|---|
+| 树与查询 | 四种子节点 API、两种命名空间过滤、路径反查、choice/case、RPC 输入输出、action、notification | 类型、顺序、可见性、父链、重复访问身份与基线一致 |
+| UI 元数据 | 类型、派生类型、枚举、限制、有效默认值、key、mandatory、config、描述、未知扩展及语言 | 全量字段快照一致，两个位置的数据绑定互不影响 |
+| 作用域与修改 | 局部 typedef 和 grouping 遮蔽、子模块、嵌套 uses、局部与外部 augment、refine、deviation | 变更只影响预期位置，冲突和无效目标在同一阶段报告 |
+| XPath 和引用 | 内外部 leafref、相对路径、前缀、current()、when、must、循环引用 | 正反例与错误定位一致，未访问过的节点也完成 Schema 校验 |
+| Context 隔离 | 同名同 revision 不同内容、同内容不同路径、不同导入版本、feature、宽松选项、仅导入模块 | 任何构建顺序下结果不串用，定位使用当前来源 |
+| 数据和编解码 | JSON、XML、CBOR、Proto 各自现有支持范围，正反例、默认值和往返 | 与原模式的节点值、命名空间和诊断等价，保留原有测试 |
+| 生命周期 | 重复 validate、失败后重试、并发加载、读时切换版本、释放及逐出、取消构建 | 无半成品、无跨文档状态污染，旧实例无意外强引用 |
+| 插件与写入 | 已适配扩展、未适配插件、直接 setter、集合修改、clone 和 clear | 模式选择可见，明确允许或拒绝，任一对象均不能污染共享定义 |
+
+对照测试用于发现行为变化。如果发现基线本身有缺陷，应另建问题并保留最小复现，不能在重构中静默更改预期。
+
+### 8.3 内存与耗时测量
+
+对每个模式使用相同 JDK、堆大小、GC、输入和预热方式。普通单元测试只断言确定性的数量及语义。内存门槛在固定环境的独立性能任务执行，至少五个独立 JVM，报告中位数和范围。计时与强制 GC 分开，记录构建峰值、分配量、GC 停顿以及首次和重复遍历的耗时。
+
+| 时刻 | 操作 | 主要排查问题 |
+|---|---|---|
+| T0 | 预热后释放模型，仅保留必要运行环境，清空待测仓库 | 基线包含哪些缓存 |
+| T1 | 完成解析、构建和全部 Schema 校验，保留 Context | 是否仍构建完整的克隆树 |
+| T2 | 执行第 2.3 节扫描，保存全部 DataNode 引用 | 首次访问是否创建大批常驻对象 |
+| T3 | 继续全量遍历十次，校验摘要一致，仍保留首次节点引用 | 遍历是否让缓存持续增长 |
+| T4 | 额外读取所有元数据、Context、路径及扩展，并模拟 UI 长期持有这些结果 | 视图和兼容层的最坏成本，单独报告 |
+| T5 | 释放界面、文档和 Context，分别记录仓库保留及清空后的内存 | 应用持有、仓库保留和泄漏的区别 |
+
+每个时刻均采样 GC 后存活堆，使用 `Ti − T0` 表示增量。通过强引用或使用检查值确保必需对象存活。用 `jcmd <pid> GC.class_histogram` 对照对象数量，异常时在隔离测试机检查堆转储的支配树和 GC 根路径。另做不干预 GC 的长时间运行。堆转储可能包含业务数据，不纳入仓库。
+
+多 Context 负载至少包括 App6 的 1、11、31 套相同模型，部分共享模块的厂商组合及完全不同的集合。分别测冷启动、热缓存和并发首次加载。报告新增每套的边际成本 `(H31 − H1) / 30`，其中 H 为相同采样时刻的堆增量。对缓存关闭、容量很小、正常容量三种配置分别检查逐出和重新加载。
+
+### 8.4 验收门槛
+
+以下为提议的工程目标，除基线以外均未实测达成。发布评审必须附完整结果，不能把回退到 LEGACY 的测试当作共享模式通过。
+
+| 类别 | 门槛 |
+|---|---|
+| 单 Context 核心样本 | 保持 28,951 个 SchemaNode、26,267 个 DataNode 及既有语义。T3 相对 T0 的堆增量目标 **≤ 10 MiB**，与同机约 55 MiB 的基线比较 |
+| 全量遍历 | T2 到 T3 无随遍历次数持续增长的实例、上下文或路径缓存。T4 明确区分应用保留与库内部保留 |
+| 共享程度 | 增加挂载数时，声明与位置无关的模板数量保持稳定。相同输入的多个 Context 只解析一次可共享声明，前提是缓存未逐出 |
+| 正确性 | 现有 Maven 回归、双模式差分、负例及真实界面联调全部通过。预期外差异为零 |
+| 资源释放 | 重复加载和释放后旧版本可回收。缓存占用受配置约束，失败任务不残留。记录峰值以防构建时 OOM |
+| 性能与并发 | 固定环境比较构建、首遍、热遍历和数据校验。任一项中位耗时回退超过 10% 需分析并复审。并发读、更新及至少 24 小时循环加载无串用或持续增长 |
+
+## 9. 实施顺序与回退
+
+### 9.1 里程碑
+
+| 阶段 | 改动范围 | 交付及退出条件 |
+|---|---|---|
+| M0 基线 | yangkit-parser、模型和数据模块测试 | 匿名生成器、旧版快照、分阶段内存采样、可复现命令及环境记录。先证明能捕获错误共享 |
+| M0.1 XPath | xpath-impl、JSON 集成测试 | 先消除求值状态滞留，验证正常、异常和交错求值不会互相覆盖 |
+| M0.2 接口兼容 | model-impl、parser、xpath-impl | 盘点具体类强转、可变绑定和相等性契约，固定挂载和路径行为 |
+| M1 单挂载原型 | yangkit-model-impl、yangkit-model-api | 只读编译入口、声明与实例分离、基本容器和叶子的类型化视图。通过第 5.3 节的无 refine 变体，测量每个实例成本 |
+| M2 重复挂载 | 模型实现、扩展注册 | 嵌套 uses、列表、枚举、默认值、扩展和独立父链。完成 167 处挂载的全量 UI 扫描，确认不再递归克隆辅助语句 |
+| M3 语义完整 | 模型、XPath、数据及 Codec | 覆盖差异、跨模块、动作、通知、诊断和数据求值。核心样本必须全程使用共享模式，完成真实界面联调 |
+| M4 跨 Context | parser、模块声明、源仓库 | 有界缓存、并发加载、版本失效、同名异内容隔离。完成多 Context 测试 |
+| M5 稳定性 | 全仓库及接入应用 | 完整回归、压力和回收报告、迁移说明、回退演练。评审通过后再发起合并 |
+
+基础优化如命名空间复用、空集合延迟分配和路径压缩可单独提交并独立测量。对构建期峰值也要设置对照组。禁止先构造一整套深拷贝树再转换成共享树作为最终实现，这会在最需要节省内存时同时持有两份模型。
+
+### 9.2 灰度与回退
+
+- 每次构建报告请求模式、实际模式、未适配原因、模板数、挂载数、视图数、覆盖数量、声明缓存命中及逐出、构建时长和诊断数。监控标签避免使用设备标识和完整业务路径。
+- 试用阶段先离线比对，再按模型集合启用。若预检发现不支持的插件或语句组合，默认返回明确的“不支持”诊断。仅在调用方允许时重新用 LEGACY 构建完整 Context。性能验收禁用自动回退。
+- 发现路径错误、字段缺失、跨 Context 污染或严重内存回退时，停止新版本发布。优先继续使用上一个已验证版本。若需重建，关闭新入口，按原始源和相同选项重新走 LEGACY，校验成功后切换。内存不足以同时容纳两版时在独立进程构建。
+- 回退不修改业务 YANG 和设备数据。已有请求排空后释放旧版本，按需清理有问题的仓库项。回退演练要覆盖旧界面仍持有节点的情况。
+
+### 9.3 合入前需确认的事项
+
+1. 用实际界面生成器记录完整调用链，确认是否依赖具体实现类、可变集合、对象身份或写入式扩展处理器。以真实字段快照和数据绑定结果补足模拟遍历。
+2. 用 M1、M2 的实例成本验证 10 MiB 预算。若超标，先按视图、路径、扩展、XPath、诊断和索引拆分保留大小，再决定是否压缩字段或改为按需派生。
+3. 根据多厂商部署的工作集选择缓存容量及构建并发上限，验证热更新峰值和缓存击穿场景。没有生产工作集数据前不设全局无限缓存。
+4. 单独评审将共享模式设为默认的条件。未完成写入兼容设计前，保留既有入口和迁移路径。
+
+### 9.4 第一批实施记录（2026-12-16）
+
+已建立单 Context 的基准与回归测试。已有入口仍按原方式构建，`uses` 仍会递归克隆。尚未提供 SHARED_READ_ONLY 入口或跨 Context 声明缓存。
+
+| 范围 | 已落地 | 后续验证 |
+|---|---|---|
+| M0 | [匿名生成器](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/GroupingFixture.java)、[遍历及堆测量](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/SchemaMemoryTest.java)、[挂载语义](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/GroupingIdentityTest.java) | 双模式逐字段快照、真实 UI 联调，以及多 Context 并发加载 |
+| M0.1 | [求值状态隔离](../../yangkit-xpath-impl/src/test/java/org/yangcentral/yangkit/xpath/impl/YangXPathEvaluationTest.java)、[JSON 文档引用回归](../../yangkit-data-json-codec/src/test/java/org/yangcentral/yangkit/data/codec/json/test/SchemaXPathRetentionTest.java) | 嵌套 deref、扩展函数、请求间变量隔离及长期并发压力 |
+| M0.2 | 子语句增删改和标识读取减少具体实现强转，保留原相等性与路径哈希语义。[路径快照测试](../../yangkit-parser/src/test/java/org/yangcentral/yangkit/test/parser/SchemaPathSharingTest.java) 固定父子独立追加及列表副本行为 | 引入新视图前处理 ChoiceImpl.removeCase 的具体类依赖、YangStatementImpl.equals 与 YangXPathImpl.equals 的类型假设。Referencable 按对象身份维护反向引用，不能依赖临时包装身份 |
+| 独立降耗 | 路径共享前缀，模块复用匹配的 Namespace 和 URI，克隆预分配子语句容量，空扩展列表按需创建 | 不改变 QName 本身的可变性。共享只读模式仍需审计所有可达对象 |
+
+在仓库根目录运行常规回归及独立基准。基准需显式打开，避免日常单元测试触发强制 GC。正式比较时独立运行基准至少五次。参数 `schema.sites` 和 `schema.mounts` 分别控制业务容器数和挂载数。
+
+```sh
+mvn test
+mvn -pl yangkit-parser -am test -Dtest=SchemaMemoryTest \
+  -Dsurefire.failIfNoSpecifiedTests=false -Dschema.memory=true \
+  -Dschema.sites=167 -Dschema.mounts=167 \
+  -DargLine="-Xms256m -Xmx1g -XX:+UseG1GC"
+```
+
+在 JDK 17 上交替运行基线与首批改动各五个独立 JVM，按 T0 归零。比较基线时使用相同的测试代码和 `1dfb9338` 的生产实现。以下数字是本机采样结果。
+
+| 负载 | 基线中位数（范围） | 首批改动中位数（范围） |
+|---|---:|---:|
+| 匿名模型 T3，26,052 个数据节点 | 38.76 MiB（38.46～38.81） | 32.74 MiB（32.68～33.05） |
+| 匿名模型 T4，额外持有 Context、路径步骤和有效子语句 | 56.59 MiB（56.29～56.64） | 48.84 MiB（48.78～49.14） |
+| 第 2.3 节本地样本 T3，26,267 个数据节点 | 55.18 MiB（55.15～55.21） | 47.52 MiB（47.52～47.61） |
+| 匿名模型解析及校验 | 325.90 ms（290.26～348.07） | 294.20 ms（266.02～325.80） |
+| 匿名模型首次遍历 | 20.64 ms（17.25～22.05） | 21.11 ms（20.19～23.09） |
+| 匿名模型后十次遍历的单次均值 | 20.74 ms（18.19～22.25） | 16.74 ms（16.32～18.30） |
+
+两个负载各自的遍历摘要和节点数量在改动前后一致。匿名模型每次包含 2,505 个 Uses。摘要仅用于快速发现变化，无法替代完整差分。T4 本轮只持有上表列出的对象，后续需扩展到全部间接元数据。另用 App6 的 31 套相同 Context 做了一次探索性对照，堆增量从 172.46 MiB 降至 122.91 MiB。此结果尚未经过五轮验收，且没有跨 Context 共享。
+
+在独立的引用回收实验中，保持同一个 Schema 存活，分别用两份 JSON 文档触发两个挂载位置的 must，再仅保留文档的弱引用。基线下两份文档在 GC 后均存活，逐个清除表达式上的 contextData 后对应文档才可回收。修复后三个 JVM 均在第一次采样时观察到两份文档已回收。仓库回归测试直接检查引用边，以免依赖 GC 调度。

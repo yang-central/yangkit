@@ -138,6 +138,8 @@ public class HelloWorld {
 
 ## Architecture Design
 
+See the [Schema memory refactoring proposal (中文)](docs/design/schema-memory.md) for the design of shared grouping definitions, per-instance schema nodes, and memory benchmarks.
+
 ### Layered Architecture
 
 YangKit adopts a clear layered architecture design:
