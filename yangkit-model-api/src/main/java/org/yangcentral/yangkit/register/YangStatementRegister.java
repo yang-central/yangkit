@@ -86,7 +86,11 @@ public class YangStatementRegister {
     }
 
     public Collection<YangStatementParserPolicy> getStatementParserPolicys() {
-        return this.policyMap.values();
+        return new RegistryValues<>(policyMap, this::unRegister);
+    }
+
+    void phasesChanged(YangStatementParserPolicy policy) {
+        if (policyMap.containsValue(policy)) generation.incrementAndGet();
     }
 
     public void register(QName keyword, YangStatementParserPolicy statementPolicy) {

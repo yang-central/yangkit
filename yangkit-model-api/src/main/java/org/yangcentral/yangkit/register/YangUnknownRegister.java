@@ -89,7 +89,11 @@ public class YangUnknownRegister {
    }
 
    public Collection<YangUnknownParserPolicy> getUnknownInfos() {
-      return this.unknownInfos.values();
+      return new RegistryValues<>(unknownInfos, this::removeExpected);
+   }
+
+   private synchronized void removeExpected(QName keyword, YangUnknownParserPolicy expected) {
+      if (unknownInfos.get(keyword) == expected) unRegister(keyword);
    }
 
    public YangUnknownParserPolicy getUnknownInfo(QName keyword) {
