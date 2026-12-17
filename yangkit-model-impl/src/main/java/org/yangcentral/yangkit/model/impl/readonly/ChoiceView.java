@@ -112,6 +112,10 @@ final class CaseView extends AlternativeView implements Case {
         this.shorthand = shorthand;
     }
     public boolean isShortCase() { return shorthand; }
+    // A synthetic case has a schema parent but no lexical case statement.
+    @Override public YangStatement getParentStatement() {
+        return shorthand ? null : super.getParentStatement();
+    }
     public void setShortCase(boolean value) { throw readOnly(); }
     public Choice getParent() { return owner instanceof Augment ? (Choice) ((Augment) owner).getTarget() : (Choice) owner; }
     public void setParent(Choice parent) { throw readOnly(); }

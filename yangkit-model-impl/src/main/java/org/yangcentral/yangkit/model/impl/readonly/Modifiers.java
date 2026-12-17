@@ -125,7 +125,8 @@ final class AugmentView extends NodeView implements Augment, Branch, Definitions
     private NodeView[] nodes = new NodeView[0];
 
     AugmentView(Declaration d, StatementView parent) {
-        super(d, parent, null);
+        super(d, parent, parent instanceof UsesView && ((UsesView) parent).original != null
+                ? (AugmentView) ((UsesView) parent).original.child(d) : null);
         if (scope() != null) nodes = bind(this, null);
     }
 
@@ -134,7 +135,8 @@ final class AugmentView extends NodeView implements Augment, Branch, Definitions
             throw unsupported("Unsupported augment target " + getArgStr());
         }
         this.target = (NodeView) target;
-        nodes = target instanceof ChoiceView ? ChoiceView.cases(this, null) : bind(this, null);
+        NodeView[] originals = original == null ? null : ((AugmentView) original).nodes;
+        nodes = target instanceof ChoiceView ? ChoiceView.cases(this, null) : bind(this, originals);
         SchemaNodeContainer parent = (SchemaNodeContainer) target;
         for (SchemaNode child : getTreeNodeChildren()) {
             if (parent.getTreeNodeChild(child.getIdentifier()) != null) {
@@ -148,6 +150,7 @@ final class AugmentView extends NodeView implements Augment, Branch, Definitions
         if (target instanceof ChoiceView && d.isNode()) return ChoiceView.lookupCase(this, nodes, d);
         return d.isNode() ? lookup(nodes, d) : super.child(d);
     }
+    @Override public YangStatement getParentStatement() { return owner; }
     public SchemaNode getTarget() { return target; }
     public SchemaNodeContainer getParentSchemaNode() { return (SchemaNodeContainer) target; }
     public boolean isConfig() { return target == null || target.isConfig(); }

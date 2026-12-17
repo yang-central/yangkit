@@ -4,10 +4,12 @@ import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.model.api.restriction.*;
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.model.api.stmt.Module;
+import org.yangcentral.yangkit.model.impl.stmt.TypeImpl;
 import org.yangcentral.yangkit.xpath.impl.YangXPathValidator;
 
 import java.util.*;
 
+import static org.yangcentral.yangkit.base.YangBuiltinKeyword.TYPE;
 import static org.yangcentral.yangkit.model.impl.readonly.DeclarationContext.invalid;
 
 /** Compilation-only traversal. Keep only leafref endpoints on the published context. */
@@ -19,6 +21,8 @@ final class Bindings {
     private final Set<Typedef> resolving = new HashSet<>();
     private final Set<Typedef> resolved = new HashSet<>();
     private final List<Default> defaults = new ArrayList<>();
+
+    private final Map<Declaration, Set<Typedef>> typeReferences = new IdentityHashMap<>();
 
     Bindings(CompiledSchema schema, Map<TypedDataNode, Map<Declaration, TypedDataNode>> targets) {
         this.schema = schema;
@@ -53,11 +57,7 @@ final class Bindings {
         done.add(node);
     }
     private void bind(TypeView type) {
-        if (type.isDerivedType()) {
-            TypedefView def = type.getDerived();
-            checkTypedef(def);
-            def.record(type);
-        }
+        if (type.isDerivedType()) checkTypedef(type.getDerived());
         Restriction<?> restriction = type.getRestriction();
         type.checkRestrictions(restriction);
         if (restriction instanceof ReferenceValue && type.site != null) {
@@ -130,21 +130,47 @@ final class Bindings {
         }
     }
 
-    // References describe declarations even when a deviation disables a node.
-    // Do not resolve leafrefs or evaluate constraints on the disabled subtree.
+    // Traverse only explicit type statements. Inherited union members belong
+    // to their typedef and must not replace the type used at a mount.
     private void recordReferences(TypeView type) {
-        if (type.isDerivedType()) type.getDerived().record(type);
+        if (type.isDerivedType()) {
+            // One occurrence can reach the same typedef through several union members.
+            Set<Typedef> definitions = typeReferences.computeIfAbsent(type.declaration, key -> {
+                Set<Typedef> unique = Collections.newSetFromMap(new IdentityHashMap<>());
+                unique.addAll(TypeImpl.getAllDerived(type));
+                return unique;
+            });
+            for (Typedef def : definitions) ((TypedefView) def).record(type);
+        }
         for (Declaration child : type.declaration.children) {
-            if (child.kind == org.yangcentral.yangkit.base.YangBuiltinKeyword.TYPE) {
+            if (child.kind == TYPE) {
                 recordReferences(new TypeView(child, type));
             }
         }
     }
 
+    // Legacy uses builds one cloned root at a time. Its grammar phase sees
+    // every explicit type before SCHEMA_BUILD expands any nested uses.
+    private void recordClone(SchemaNode root) {
+        // Visit an augment at its lexical uses, not again at the attachment site.
+        if (root instanceof Uses) {
+            for (Augment augment : ((Uses) root).getAugments()) {
+                for (SchemaNode child : augment.getSchemaNodeChildren()) recordClone(child);
+            }
+        } else if (root instanceof TypedDataNode) {
+            Declaration type = ((NodeView) root).find(TYPE);
+            if (type != null && (!TypeView.supports(type.argument) || "union".equals(type.argument))) {
+                recordReferences((TypeView) ((TypedDataNode) root).getType());
+            }
+        } else if (root instanceof SchemaNodeContainer && !(root instanceof Augment)) {
+            for (SchemaNode child : ((SchemaNodeContainer) root).getSchemaNodeChildren()) recordClone(child);
+        }
+    }
+
     private void visit(SchemaNodeContainer parent) {
         for (SchemaNode node : parent.getSchemaNodeChildren()) {
+            if (parent instanceof Uses && !resolved.isEmpty()) recordClone(node);
             if (!node.isActive()) {
-                if (node instanceof TypedDataNode) recordReferences((TypeView) ((TypedDataNode) node).getType());
                 if (node instanceof SchemaNodeContainer) visit((SchemaNodeContainer) node);
                 continue;
             }

@@ -49,6 +49,7 @@ final class CompiledSchema implements YangSchemaContext, Branch {
         plan.orderRoots(byName, roots);
         modifiers.apply();
         for (ModuleView view : byName.values()) view.finish();
+        plan.bindTypes(byName);
         binding = new Bindings(this, targets);
         binding.check();
         binding = null;

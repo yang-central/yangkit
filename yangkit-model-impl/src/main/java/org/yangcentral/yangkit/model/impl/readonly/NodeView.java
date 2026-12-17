@@ -105,7 +105,9 @@ abstract class NodeView extends EntityView implements SchemaNode {
     public QName getIdentifier() { return identifier; }
     public SchemaNodeContainer getParentSchemaNode() {
         if (owner instanceof ModuleView) return module().schema;
-        if (owner instanceof GroupingView) return null;
+        // A grouping is built through GRAMMAR only. Its lexical children
+        // acquire schema parents when the grouping is instantiated.
+        if (original == null && scope() != null) return null;
         return (SchemaNodeContainer) owner;
     }
     public SchemaNodeContainer getClosestAncestorNode() {

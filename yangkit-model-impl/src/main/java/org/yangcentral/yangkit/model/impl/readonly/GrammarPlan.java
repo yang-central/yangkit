@@ -18,7 +18,8 @@ import java.util.*;
 public final class GrammarPlan {
     private final List<Unit> units = new ArrayList<>();
     private final List<Root> roots = new ArrayList<>();
-    private final List<Reference> references = new ArrayList<>();
+    private final List<Reference> imports = new ArrayList<>();
+    private final List<Reference> typedefs = new ArrayList<>();
     private final List<Warning> warnings = new ArrayList<>();
     private final long weight;
     private final boolean reusable;
@@ -43,6 +44,9 @@ public final class GrammarPlan {
                 elements.put(module, file);
             }
         }
+        // Each lexical type can reference several typedefs through aliases and unions.
+        // Share its address so a bind can also share the actual referencing Type.
+        Map<YangStatement, SourceIndex.Address> types = new IdentityHashMap<>();
         long size = 256;
         for (Map.Entry<MainModule, Declaration> entry : definitions.entrySet()) {
             MainModule source = entry.getKey();
@@ -66,7 +70,23 @@ public final class GrammarPlan {
                     reference.users.add(address);
                     size += address.weight();
                 }
-                references.add(reference);
+                imports.add(reference);
+                size += 128;
+            }
+            for (Typedef def : source.getTypedefs()) {
+                if (def.getReferencedBy().isEmpty()) continue;
+                Reference reference = new Reference(definition.argument, def.getArgStr());
+                for (YangStatement user : def.getReferencedBy()) {
+                    SourceIndex.Address address = types.get(user);
+                    if (address == null) {
+                        address = index.address(user);
+                        types.put(user, address);
+                        size += address.weight();
+                    }
+                    reference.users.add(address);
+                    size += 16;
+                }
+                typedefs.add(reference);
                 size += 128;
             }
         }
@@ -134,9 +154,21 @@ public final class GrammarPlan {
         }
     }
 
+    // Restore declaration references in grammar order before expanding uses.
+    void bindTypes(Map<String, ModuleView> modules) {
+        Map<SourceIndex.Address, TypeView> types = new IdentityHashMap<>();
+        for (Reference ref : typedefs) {
+            TypedefView def = modules.get(ref.module).typedefs.get(ref.name);
+            for (SourceIndex.Address user : ref.users) {
+                TypeView type = types.computeIfAbsent(user, addr -> (TypeView) addr.locate(modules));
+                def.record(type);
+            }
+        }
+    }
+
     void finish(Map<String, ModuleView> modules, List<ValidatorRecord<?, ?>> diagnostics) {
-        for (Reference ref : references) {
-            ImportView link = (ImportView) modules.get(ref.module).getImportByPrefix(ref.prefix);
+        for (Reference ref : imports) {
+            ImportView link = (ImportView) modules.get(ref.module).getImportByPrefix(ref.name);
             for (SourceIndex.Address user : ref.users) link.record(user.locate(modules));
             link.finish();
         }
@@ -176,9 +208,9 @@ public final class GrammarPlan {
     }
 
     private static final class Reference {
-        final String module, prefix;
+        final String module, name;
         final List<SourceIndex.Address> users = new ArrayList<>();
-        Reference(String module, String prefix) { this.module = module; this.prefix = prefix; }
+        Reference(String module, String name) { this.module = module; this.name = name; }
     }
 
     private static final class Warning {

@@ -1,5 +1,7 @@
 package org.yangcentral.yangkit.model.impl.readonly;
 
+import org.yangcentral.yangkit.base.Position;
+import org.yangcentral.yangkit.base.YangStatementLocation;
 import org.yangcentral.yangkit.model.api.codec.YangCodecException;
 import org.yangcentral.yangkit.model.api.restriction.*;
 import org.yangcentral.yangkit.model.api.restriction.Enumeration;
@@ -56,6 +58,16 @@ final class TypeView extends StatementView implements Type {
             case "int8": case "int16": case "int32": case "int64": return true;
             default: return false;
         }
+    }
+    @Override public Position getElementPosition() {
+        // Clones have a statement path in the defining module. clonedBy()
+        // still exposes the declaration's original filename and coordinates.
+        if (site != null && site.clonedBy() != null && clonedBy() != null) {
+            ModuleView source = module();
+            return new Position(source.getArgStr() + "@" + source.getCurRevisionDate().orElse(""),
+                    new YangStatementLocation(this));
+        }
+        return super.getElementPosition();
     }
     @Override ModuleView effectiveModule() {
         return site == null ? super.effectiveModule() : ((StatementView) site).effectiveModule();
