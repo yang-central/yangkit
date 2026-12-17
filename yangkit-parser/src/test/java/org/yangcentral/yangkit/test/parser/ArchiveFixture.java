@@ -41,12 +41,16 @@ final class ArchiveFixture {
     static YangSchemaContext load(boolean readOnly) throws Exception {
         Map<String, String> sources = sources();
         if (readOnly) return YangYinParser.compileReadOnly(sources);
+        return legacy(sources);
+    }
+
+    static YangSchemaContext legacy(Map<String, String> sources) throws Exception {
         YangSchemaContext schema = null;
         for (Map.Entry<String, String> source : sources.entrySet()) {
             schema = YangYinParser.parse(new ByteArrayInputStream(source.getValue().getBytes(StandardCharsets.UTF_8)),
                     source.getKey(), schema);
         }
-        if (schema == null || !schema.validate().isOk()) throw new AssertionError("Invalid archive");
+        if (schema == null || !schema.validate().isOk()) throw new AssertionError("Invalid modules");
         return schema;
     }
 }

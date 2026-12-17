@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.*;
+import org.yangcentral.yangkit.parser.YangSourceRepository;
+import org.yangcentral.yangkit.parser.YangYinParser;
 
 import java.util.ArrayList;
 import java.util.Locale;
@@ -19,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SchemaMemoryTest {
     private final ArrayList<DataNode> held = new ArrayList<>();
     private final ArrayList<Object> metadata = new ArrayList<>();
+    private YangSourceRepository repository;
     private int uses;
     private int schemaNodes;
 
@@ -39,11 +42,12 @@ class SchemaMemoryTest {
     }
 
     private enum Workload {
-        NESTED, NESTED_READ_ONLY, FLAT_LEGACY, FLAT_READ_ONLY, ARCHIVE, ARCHIVE_READ_ONLY;
+        NESTED, NESTED_READ_ONLY, FLAT_LEGACY, FLAT_READ_ONLY, ARCHIVE, ARCHIVE_READ_ONLY, ARCHIVE_SHARED;
 
-        boolean archive() { return this == ARCHIVE || this == ARCHIVE_READ_ONLY; }
+        boolean archive() { return this == ARCHIVE || this == ARCHIVE_READ_ONLY || this == ARCHIVE_SHARED; }
 
         YangSchemaContext load(int sites, int mounts) throws Exception {
+            if (this == ARCHIVE_SHARED) throw new IllegalStateException("Repository required");
             if (archive()) return ArchiveFixture.load(this == ARCHIVE_READ_ONLY);
             if (this == NESTED || this == NESTED_READ_ONLY) {
                 return GroupingFixture.load(sites, mounts, this == NESTED_READ_ONLY);
@@ -83,7 +87,7 @@ class SchemaMemoryTest {
         }
     }
 
-    private long scan(SchemaNodeContainer parent, boolean retain) {
+    long scan(SchemaNodeContainer parent, boolean retain) {
         long hash = 1;
         for (DataNode node : parent.getDataNodeChildren()) {
             if (retain) {
@@ -149,13 +153,30 @@ class SchemaMemoryTest {
             release();
         }
         long base = used();
+        if (workload == Workload.ARCHIVE_SHARED) {
+            // Include repository retention in all samples, but time a complete hit.
+            repository = new YangSourceRepository(128, 64L << 20);
+            YangYinParser.compileReadOnly(ArchiveFixture.sources(), repository);
+        }
         if (Boolean.getBoolean("schema.peak")) {
             measureBuildPeak(sites, mounts, base, workload);
             return;
         }
         measureLiveGraph(sites, mounts, base, workload);
         release();
+        if (repository != null) {
+            assertEquals(1, repository.stats().grammarHits);
+            sample("T5 repository retained", base);
+            repository.clear();
+        }
         sample("T5 released", base);
+    }
+
+    private YangSchemaContext load(Workload workload, int sites, int mounts) throws Exception {
+        if (workload == Workload.ARCHIVE_SHARED) {
+            return YangYinParser.compileReadOnly(ArchiveFixture.sources(), repository);
+        }
+        return workload.load(sites, mounts);
     }
 
     // Separate process from T1–T5 so polling cannot affect the traversal timings.
@@ -166,7 +187,7 @@ class SchemaMemoryTest {
         ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
         try {
             sampler.scheduleAtFixedRate(sample, 0, 2, TimeUnit.MILLISECONDS);
-            YangSchemaContext schema = workload.load(sites, mounts);
+            YangSchemaContext schema = load(workload, sites, mounts);
             sample.run();
             assertNotNull(schema);
         } finally {
@@ -178,7 +199,7 @@ class SchemaMemoryTest {
 
     private void measureLiveGraph(int sites, int mounts, long base, Workload workload) throws Exception {
         long start = System.nanoTime();
-        YangSchemaContext schema = workload.load(sites, mounts);
+        YangSchemaContext schema = load(workload, sites, mounts);
         long build = System.nanoTime() - start;
         sample("T1 validated", base);
         countUses(schema);

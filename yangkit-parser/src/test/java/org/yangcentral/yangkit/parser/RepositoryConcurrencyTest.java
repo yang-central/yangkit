@@ -6,6 +6,7 @@ import org.yangcentral.yangkit.model.impl.readonly.DeclarationFile;
 import org.yangcentral.yangkit.register.YangStatementRegister;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -108,6 +109,43 @@ class RepositoryConcurrencyTest {
             assertEquals(2, repo.stats().grammarBuilds);
         } finally {
             resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancellingAWaiterDoesNotCancelTheSharedParse() throws Exception {
+        Gate gate = new Gate();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CompletableFuture<Boolean> interrupted = new CompletableFuture<>();
+        try {
+            Future<YangSchemaContext> owner = executor.submit(() -> gate.load("owner", MODEL));
+            assertTrue(gate.entered.await(10, TimeUnit.SECONDS));
+            Future<?> waiter = executor.submit(() -> {
+                try {
+                    gate.load("waiter", MODEL);
+                    interrupted.complete(false);
+                } catch (InterruptedIOException expected) {
+                    interrupted.complete(Thread.currentThread().isInterrupted());
+                } catch (Exception error) {
+                    interrupted.completeExceptionally(error);
+                }
+            });
+            long start = System.nanoTime();
+            while (gate.repo.stats().joins == 0 && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5)) {
+                Thread.sleep(1);
+            }
+            assertEquals(1, gate.repo.stats().joins);
+            assertTrue(waiter.cancel(true));
+            assertTrue(interrupted.get(10, TimeUnit.SECONDS));
+            gate.resume.countDown();
+            assertTrue(owner.get(10, TimeUnit.SECONDS).validate().isOk());
+            assertTrue(gate.load("after", MODEL).validate().isOk());
+            assertEquals(1, gate.attempts.get());
+            assertEquals(0, gate.repo.stats().inFlight);
+            assertEquals(1, gate.repo.stats().grammarHits);
+        } finally {
+            gate.resume.countDown();
             executor.shutdownNow();
         }
     }

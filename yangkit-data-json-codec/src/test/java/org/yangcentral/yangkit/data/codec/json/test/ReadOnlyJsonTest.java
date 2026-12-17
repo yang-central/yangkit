@@ -2,17 +2,23 @@ package org.yangcentral.yangkit.data.codec.json.test;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
 import org.yangcentral.yangkit.common.api.validate.ValidatorResultBuilder;
 import org.yangcentral.yangkit.data.api.model.YangDataDocument;
 import org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonCodec;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.model.api.stmt.Container;
+import org.yangcentral.yangkit.model.api.stmt.Leaf;
 import org.yangcentral.yangkit.parser.YangSourceRepository;
 import org.yangcentral.yangkit.parser.YangYinParser;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -97,6 +103,72 @@ class ReadOnlyJsonTest {
         YangDataDocument bad = codec.deserialize(invalid, new ValidatorResultBuilder());
         assertFalse(bad.validate().isOk());
         assertTrue(document.validate().isOk());
+    }
+
+    private static List<String> urlFields(YangSchemaContext schema) {
+        List<String> fields = new ArrayList<>();
+        schema.getDataNodeChildren().forEach(site -> {
+            Container request = (Container) ((Container) site).getDataNodeChildren().get(0);
+            Leaf url = (Leaf) request.getDataNodeChildren().get(0);
+            assertSame(url, schema.getSchemaNode(url.getSchemaPath()).get());
+            assertSame(request, url.getParentSchemaNode());
+            fields.add(site.getArgStr() + "/" + request.getArgStr() + "/" + url.getArgStr()
+                    + " " + url.getType().getArgStr() + " " + url.getDescription().getArgStr()
+                    + " required=" + url.isMandatory());
+        });
+        return fields;
+    }
+
+    @Test
+    void refinedFormRetainsBothValuesAndReportsOnlyTheRequiredMount() throws Exception {
+        String yang = "module sites {yang-version 1.1;namespace 'urn:sites';prefix s;"
+                + "grouping adapter {container request {leaf url {type string; description 'Request URL';}"
+                + "leaf enabled {type boolean;}}} container a {uses adapter;} "
+                + "container b {uses adapter {refine request/url {mandatory true;}}}}";
+        YangSourceRepository repo = new YangSourceRepository(2, 1 << 20);
+        YangSchemaContext legacy = YangYinParser.parse(new ByteArrayInputStream(yang.getBytes(StandardCharsets.UTF_8)),
+                "input.yang", null);
+        assertTrue(legacy.validate().isOk());
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode payload = mapper.readTree(("{'ietf-restconf:data':{"
+                + "'sites:a':{'request':{'url':'first','enabled':true}},"
+                + "'sites:b':{'request':{'url':'second','enabled':false}}}}").replace('\'', '"'));
+        List<String> expected = Arrays.asList("a/request/url string Request URL required=false",
+                "b/request/url string Request URL required=true");
+        for (YangSchemaContext schema : Arrays.asList(legacy,
+                YangYinParser.compileReadOnly(Collections.singletonMap("cold.yang", yang), repo),
+                YangYinParser.compileReadOnly(Collections.singletonMap("warm.yang", yang), repo))) {
+            assertEquals(expected, urlFields(schema));
+            YangDataDocumentJsonCodec codec = new YangDataDocumentJsonCodec(schema);
+            ValidatorResultBuilder errors = new ValidatorResultBuilder();
+            YangDataDocument document = codec.deserialize(payload.deepCopy(), errors);
+            assertTrue(errors.build().isOk());
+            assertTrue(document.validate().isOk());
+            JsonNode saved = codec.serialize(document);
+            assertEquals(payload, saved);
+            YangDataDocument reopened = codec.deserialize(saved, new ValidatorResultBuilder());
+            assertTrue(reopened.validate().isOk());
+            assertEquals(payload, codec.serialize(reopened));
+            assertEquals(expected, urlFields(schema));
+            for (String site : new String[]{"a", "b"}) {
+                JsonNode edited = payload.deepCopy();
+                ((ObjectNode) edited.at("/ietf-restconf:data/sites:" + site
+                        + "/request")).remove("url");
+                ValidatorResultBuilder editErrors = new ValidatorResultBuilder();
+                YangDataDocument change = codec.deserialize(edited, editErrors);
+                assertTrue(editErrors.build().isOk());
+                ValidatorResult result = change.validate();
+                if ("a".equals(site)) {
+                    assertTrue(result.isOk());
+                } else {
+                    assertFalse(result.isOk());
+                    assertTrue(result.getRecords().stream().allMatch(record ->
+                            String.valueOf(record.getErrorPath()).contains(":b/")), result.toString());
+                }
+            }
+            assertEquals(payload, codec.serialize(reopened));
+        }
+        assertEquals(1, repo.stats().grammarHits);
     }
 
     @Test
