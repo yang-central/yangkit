@@ -96,18 +96,31 @@ mvn -pl yangkit-data-json-codec -am test -Dtest=ReadOnlyJsonTest \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-长期测试使用 JDK 17 和独立构建目录，确保运行期间不会有其他任务替换该目录的 class 文件。示例中每轮间隔 2 秒。短时间压测可设 `-Dschema.soak.seconds=20 -Dschema.soak.pauseMillis=0`，观察短跑时保持与长跑相同的样本。长跑不主动触发 GC。若需要暂停或终止，按普通 Maven 测试处理，中断的运行不能计作完成。
+长期测试使用 JDK 17。从仓库根目录导出当前提交，在独立目录构建，运行期间可在原工作区清理或重新编译。导出不包含未提交的更新。日志和退出码与测试源码放在同一个临时目录下。默认使用匿名模型，测试本地样本可先设置环境变量 `SCHEMA_ARCHIVE` 为 ZIP 的绝对路径。短跑可先设置 `SOAK_SECONDS=20` 和 `SOAK_PAUSE_MS=0`。长跑不主动触发 GC。
 
 ```sh
-umask 077
-run_dir=$(mktemp -d)
-echo "$run_dir"
-mvn -pl yangkit-parser -am test -Dtest=SchemaSoakTest \
-  -Dsurefire.failIfNoSpecifiedTests=false -Dschema.soak.seconds=86400 \
-  -Dschema.soak.pauseMillis=2000 \
-  -DargLine="-Xms128m -Xmx256m -XX:ActiveProcessorCount=2 -XX:+UseG1GC -Xlog:gc:file=$run_dir/gc.log:uptime,level,tags:filecount=4,filesize=4m" \
-  >"$run_dir/soak.log" 2>&1
-python3 yangkit-parser/src/test/scripts/schema-soak-report.py "$run_dir/soak.log" --gc-log "$run_dir/gc.log"
+(
+  set -eu
+  umask 077
+  run_dir=$(mktemp -d)
+  echo "$run_dir"
+  mkdir "$run_dir/src"
+  git rev-parse HEAD >"$run_dir/commit"
+  git archive --format=tar -o "$run_dir/source.tar" "$(cat "$run_dir/commit")"
+  tar -xf "$run_dir/source.tar" -C "$run_dir/src"
+  cd "$run_dir/src"
+  set --
+  if [ -n "${SCHEMA_ARCHIVE:-}" ]; then set -- "-Dschema.archive=$SCHEMA_ARCHIVE"; fi
+  rc=0
+  mvn -pl yangkit-parser -am test -Dtest=SchemaSoakTest \
+    -Dsurefire.failIfNoSpecifiedTests=false "-Dschema.soak.seconds=${SOAK_SECONDS:-86400}" \
+    "-Dschema.soak.pauseMillis=${SOAK_PAUSE_MS:-2000}" "$@" \
+    -DargLine="-Xms128m -Xmx256m -XX:ActiveProcessorCount=2 -XX:+UseG1GC -Xlog:gc:file=$run_dir/gc.log:uptime,level,tags:filecount=4,filesize=4m" \
+    >"$run_dir/soak.log" 2>&1 || rc=$?
+  echo "$rc" >"$run_dir/exit-code"
+  if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+  python3 yangkit-parser/src/test/scripts/schema-soak-report.py "$run_dir/soak.log" --gc-log "$run_dir/gc.log"
+)
 ```
 
 每轮使用原始模型加一个独立的版本标记模块，轮换同名同 revision 的三个默认值。后台读取旧模型，新模型校验通过后原子切换。每 17 轮注入一次失败模型，每 127 轮清理仓库。每分钟记录切换次数、被拒绝的候选、已回收及尚未回收的旧 Context、堆采样和仓库计数。单轮计入的时长上限为 10 秒，长时间休眠会延迟完成。
