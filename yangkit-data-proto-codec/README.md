@@ -35,6 +35,21 @@ Coverage depth and interoperability are not identical for every node category. C
 
 These checks are tied to the generated descriptor/message shapes used by this module. They should not be read as blanket protobuf interoperability guarantees for every external schema or consumer.
 
+## Compatibility and descriptor lifetime
+
+For an unchanged model, SIMPLE keeps the numbering used by the original
+generator for key fields, direct children and flattened choices. Inactive
+fields reserve their slots. Additional mounted fields follow in namespace
+URI and local name order. Conflicting additions use module-qualified names.
+The [migration guide](../docs/design/schema-memory-migration.md) covers data
+written by intermediate builds that assigned different numbers.
+
+Keep the writer's descriptor or schema version with persisted data. Editing
+the model can change sequential numbers. Each manager caches a file descriptor
+per module instance with weak keys. A new context gets independent descriptors.
+After in-place edits to an existing module, call `clearCache()` on the relevant
+manager before reusing it.
+
 ## Architecture
 
 The codec follows the same pattern as `yangkit-data-json-codec`:
