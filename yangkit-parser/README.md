@@ -50,8 +50,8 @@ derived enumeration subsets, some built-in types and some changes (such as
 replacing a type or changing unique constraints) are outside the supported subset. Unsupported constructs
 raise `SchemaCompilationException` with reason `UNSUPPORTED`. No automatic
 fallback occurs. Use the existing `parse` methods for editable models and the
-full language. [Sections 9.7 and 9.8 of the design](../docs/design/schema-memory.md)
-describe coverage, measurements and pending UI integration.
+full language. [Sections 9.7, 9.8 and 9.12 of the design](../docs/design/schema-memory.md)
+describe coverage, measurements and compatibility checks for existing APIs.
 
 ### Reusing YANG sources across contexts (M4.2)
 
@@ -107,6 +107,12 @@ priority within the shared byte budget. The entry count limits files and plans
 separately. Evicting a file also invalidates every plan that uses it.
 [Sections 9.9–9.11 of the design](../docs/design/schema-memory.md) include
 sizing, supported cases and measurements.
+
+For staged deployment, rollback, concurrent reader tests and a 24-hour
+soak, see the [migration and verification guide](../docs/design/schema-memory-migration.md).
+Run `SchemaMemoryTest` with `-Dschema.memory=true -Dschema.workload=ARCHIVE_SHARED`
+and `-Dschema.archive=...` to measure a complete repository hit including the
+retained repository. The benchmark verifies that the grammar plan was reused.
 
 Keep benchmark ZIP files outside the checkout. Pass their absolute path using
 `-Dschema.archive=...` when running the opt-in tests. The examples module
