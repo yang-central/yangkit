@@ -96,7 +96,7 @@ public final class YangSourceRepository {
         }
     }
 
-    YangSchemaContext compile(Map<String, DeclarationFile.Input> inputs) throws IOException {
+    YangSchemaContext compile(Map<String, DeclarationFile.Input> inputs, long generation) throws IOException {
         List<DeclarationFile> key = new ArrayList<>(inputs.size());
         for (DeclarationFile.Input input : inputs.values()) key.add(input.file());
         GrammarPlan hit;
@@ -137,7 +137,8 @@ public final class YangSourceRepository {
         } finally {
             try {
                 synchronized (this) {
-                    if (preparing.remove(key, pending) && shared != null && retained.containsAll(key)) {
+                    if (preparing.remove(key, pending) && shared != null && retained.containsAll(key)
+                            && generation == YangStatementRegister.getInstance().getGeneration()) {
                         retainPlan(key, shared);
                     }
                 }
@@ -172,7 +173,7 @@ public final class YangSourceRepository {
         }
     }
 
-    // Bytes are newly    // Bytes are newly allocated by the parser; no caller can mutate them.
+    // Bytes are newly allocated by the parser; no caller can mutate them.
     DeclarationFile.Input load(String source, byte[] input, long generation) throws YangParserException, IOException {
         return load(source, input, generation, false);
     }

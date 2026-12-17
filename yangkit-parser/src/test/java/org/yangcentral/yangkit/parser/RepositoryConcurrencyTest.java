@@ -1,9 +1,12 @@
 package org.yangcentral.yangkit.parser;
 
 import org.junit.jupiter.api.Test;
+import org.yangcentral.yangkit.common.api.QName;
 import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
+import org.yangcentral.yangkit.model.impl.stmt.DefaultYangUnknown;
 import org.yangcentral.yangkit.model.impl.readonly.DeclarationFile;
 import org.yangcentral.yangkit.register.YangStatementRegister;
+import org.yangcentral.yangkit.register.YangUnknownRegister;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -66,6 +69,37 @@ class RepositoryConcurrencyTest {
     }
 
     @Test
+    void registryChangeDuringPreparationDoesNotRetainAnObsoletePlan() throws Exception {
+        YangYinParser.compileReadOnly(Collections.singletonMap("init", MODEL));
+        YangSourceRepository repo = new YangSourceRepository(4, 1 << 20);
+        YangUnknownRegister extensions = YangUnknownRegister.getInstance();
+        QName keyword = new QName(java.net.URI.create("urn:repo-test"), "revision");
+        long generation = YangStatementRegister.getInstance().getGeneration();
+        LinkedHashMap<String, DeclarationFile.Input> inputs = new LinkedHashMap<String, DeclarationFile.Input>() {
+            @Override
+            public void forEach(BiConsumer<? super String, ? super DeclarationFile.Input> action) {
+                super.forEach(action);
+                // Change the registry after attachment but before the plan is prepared.
+                assertTrue(extensions.register(keyword, DefaultYangUnknown.class));
+            }
+        };
+        inputs.put("old", repo.load("old", MODEL.getBytes(StandardCharsets.UTF_8), generation));
+        try {
+            repo.compile(inputs, generation);
+            assertNotEquals(generation, YangStatementRegister.getInstance().getGeneration());
+            assertEquals(0, repo.stats().plans);
+            assertEquals(0, repo.stats().planBytes);
+            assertEquals(0, repo.stats().inFlight);
+            YangYinParser.compileReadOnly(Collections.singletonMap("fresh", MODEL), repo);
+            YangYinParser.compileReadOnly(Collections.singletonMap("again", MODEL), repo);
+            assertEquals(1, repo.stats().plans);
+            assertEquals(1, repo.stats().grammarHits);
+        } finally {
+            extensions.unRegister(keyword);
+        }
+    }
+
+    @Test
     void clearingDuringGrammarBuildDetachesOwnerAndWaiter() throws Exception {
         YangYinParser.compileReadOnly(Collections.singletonMap("init", MODEL));
         YangSourceRepository repo = new YangSourceRepository(2, 1 << 20);
@@ -85,11 +119,11 @@ class RepositoryConcurrencyTest {
                 super.forEach(action);
             }
         };
-        inputs.put("old", repo.load("old", MODEL.getBytes(StandardCharsets.UTF_8),
-                YangStatementRegister.getInstance().getGeneration()));
+        long generation = YangStatementRegister.getInstance().getGeneration();
+        inputs.put("old", repo.load("old", MODEL.getBytes(StandardCharsets.UTF_8), generation));
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            Future<YangSchemaContext> owner = executor.submit(() -> repo.compile(inputs));
+            Future<YangSchemaContext> owner = executor.submit(() -> repo.compile(inputs, generation));
             assertTrue(entered.await(10, TimeUnit.SECONDS));
             Future<YangSchemaContext> waiter = executor.submit(() ->
                     YangYinParser.compileReadOnly(Collections.singletonMap("waiter", MODEL), repo));

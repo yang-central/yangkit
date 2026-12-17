@@ -112,7 +112,7 @@ public class YangYinParser {
 
    private static YangSchemaContext compile(Map<String, DeclarationFile.Input> inputs, YangSourceRepository repository,
                                             long generation) throws IOException {
-      YangSchemaContext schema = repository.compile(inputs);
+      YangSchemaContext schema = repository.compile(inputs, generation);
       checkRegistry(generation);
       return schema;
    }
