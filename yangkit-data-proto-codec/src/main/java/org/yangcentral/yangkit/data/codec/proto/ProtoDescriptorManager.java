@@ -7,6 +7,11 @@ import org.yangcentral.yangkit.data.codec.proto.convention.YangProtoConventionRe
 import org.yangcentral.yangkit.model.api.stmt.*;
 import org.yangcentral.yangkit.model.api.stmt.Module;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -30,8 +35,24 @@ public class ProtoDescriptorManager {
     /** @deprecated Use {@link #convention}. Kept for legacy bridge methods. */
     @Deprecated
     private final ProtoCodecMode mode;
-    private final ConcurrentHashMap<String, Descriptors.Descriptor> cache =
-            new ConcurrentHashMap<>();
+    // A generated file contains the entire module. Protobuf descriptors have no
+    // back-reference to the schema. Never key by Module.equals or a path string.
+    private final ConcurrentHashMap<ModuleRef, Descriptors.FileDescriptor> cache = new ConcurrentHashMap<>();
+    private final ReferenceQueue<Module> retired = new ReferenceQueue<>();
+
+    private static final class ModuleRef extends WeakReference<Module> {
+        private final int hash;
+        ModuleRef(Module module, ReferenceQueue<Module> queue) {
+            super(module, queue);
+            hash = System.identityHashCode(module);
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object obj) {
+            if (this == obj) return true;
+            Module module = get();
+            return module != null && obj instanceof ModuleRef && module == ((ModuleRef) obj).get();
+        }
+    }
 
     private ProtoDescriptorManager(YangProtoConvention convention) {
         this.convention = convention;
@@ -72,12 +93,44 @@ public class ProtoDescriptorManager {
      */
     public Descriptors.Descriptor getDescriptor(SchemaNode schemaNode) {
         if (schemaNode == null) return null;
-        String key = cacheKey(schemaNode);
-        Descriptors.Descriptor cached = cache.get(key);
-        if (cached != null) return cached;
-        Descriptors.Descriptor descriptor = createDescriptor(schemaNode);
-        if (descriptor != null) cache.put(key, descriptor);
-        return descriptor;
+        for (Reference<? extends Module> ref; (ref = retired.poll()) != null;) cache.remove(ref);
+
+        // Follow the owning message path. A local type name can occur in many
+        // branches, and a mounted child may be declared in a different module.
+        Deque<SchemaNode> path = new ArrayDeque<>();
+        SchemaNode root = schemaNode;
+        for (SchemaNode node = schemaNode; node != null;) {
+            if (!(node instanceof VirtualSchemaNode || node instanceof Choice || node instanceof Case)) {
+                path.push(node);
+            }
+            root = node;
+            SchemaNodeContainer parent = node.getParentSchemaNode();
+            node = parent instanceof SchemaNode ? (SchemaNode) parent : null;
+        }
+        if (path.isEmpty()) return null;
+        Module module = findModule(root);
+        if (module == null) return null;
+        Descriptors.FileDescriptor file = cache.computeIfAbsent(new ModuleRef(module, retired),
+                ignored -> createFile(module));
+        if (file == null) return null;
+
+        SchemaNode owner = path.pop();
+        Descriptors.Descriptor result = file.findMessageTypeByName(ProtoSchemaGenerator.messageName(owner));
+        while (result != null && !path.isEmpty()) {
+            SchemaNode child = path.pop();
+            if (child instanceof Input || child instanceof Output) {
+                result = result.findNestedTypeByName(ProtoSchemaGenerator.messageName(child));
+            } else if (owner instanceof DataDefContainer && child instanceof DataNode) {
+                String name = new ProtoFields((DataDefContainer) owner).name((DataNode) child);
+                Descriptors.FieldDescriptor field = name == null ? null : result.findFieldByName(name);
+                if (field == null || field.getJavaType() != Descriptors.FieldDescriptor.JavaType.MESSAGE) return null;
+                result = field.getMessageType();
+            } else {
+                return null;
+            }
+            owner = child;
+        }
+        return result;
     }
 
     /** Clears all cached descriptors (useful for testing). */
@@ -85,55 +138,16 @@ public class ProtoDescriptorManager {
 
     // ── Descriptor creation ───────────────────────────────────────────────────
 
-    private Descriptors.Descriptor createDescriptor(SchemaNode schemaNode) {
+    private Descriptors.FileDescriptor createFile(Module module) {
         try {
-            Module module = findModule(schemaNode);
-            if (module == null) {
-                System.err.println("[ProtoDescriptorManager] Could not find module for: "
-                        + schemaNode.getIdentifier());
-                return null;
-            }
-            ProtoSchemaGenerator gen = new ProtoSchemaGenerator(convention);
-            DescriptorProtos.FileDescriptorProto fileProto = gen.generateFileDescriptor(module);
-            if (fileProto == null) return null;
-
-            Descriptors.FileDescriptor[] deps = convention.getDependencies();
-            Descriptors.FileDescriptor fileDesc =
-                    Descriptors.FileDescriptor.buildFrom(fileProto, deps);
-            return findMessageInFile(fileDesc, schemaNode);
-        } catch (Descriptors.DescriptorValidationException e) {
-            System.err.println("[ProtoDescriptorManager] Descriptor validation error for "
-                    + schemaNode.getIdentifier() + ": " + e.getMessage());
-            return null;
+            DescriptorProtos.FileDescriptorProto file = new ProtoSchemaGenerator(convention)
+                    .generateFileDescriptor(module);
+            return Descriptors.FileDescriptor.buildFrom(file, convention.getDependencies());
         } catch (Exception e) {
             System.err.println("[ProtoDescriptorManager] Failed to create descriptor for "
-                    + schemaNode.getIdentifier() + ": " + e.getMessage());
+                    + module.getArgStr() + ": " + e.getMessage());
             return null;
         }
-    }
-
-    private Descriptors.Descriptor findMessageInFile(
-            Descriptors.FileDescriptor fileDesc, SchemaNode schemaNode) {
-        String name = ProtoSchemaGenerator.messageName(schemaNode);
-        Descriptors.Descriptor topLevel = fileDesc.findMessageTypeByName(name);
-        if (topLevel != null) return topLevel;
-        for (Descriptors.Descriptor msg : fileDesc.getMessageTypes()) {
-            Descriptors.Descriptor nested = findNestedMessageRecursive(msg, name);
-            if (nested != null) return nested;
-        }
-        return null;
-    }
-
-    private Descriptors.Descriptor findNestedMessageRecursive(
-            Descriptors.Descriptor parent, String name) {
-        if (parent == null || name == null) return null;
-        Descriptors.Descriptor direct = parent.findNestedTypeByName(name);
-        if (direct != null) return direct;
-        for (Descriptors.Descriptor nested : parent.getNestedTypes()) {
-            Descriptors.Descriptor found = findNestedMessageRecursive(nested, name);
-            if (found != null) return found;
-        }
-        return null;
     }
 
     // ── Module resolution ─────────────────────────────────────────────────────
@@ -161,26 +175,5 @@ public class ProtoDescriptorManager {
             }
         } catch (Exception ignored) {}
         return null;
-    }
-
-    // ── Cache key ─────────────────────────────────────────────────────────────
-
-    private String cacheKey(SchemaNode schemaNode) {
-        return convention.getName() + ":" + schemaPathKey(schemaNode);
-    }
-
-    private static String schemaPathKey(SchemaNode schemaNode) {
-        if (schemaNode == null) return "null";
-        StringBuilder builder = new StringBuilder();
-        SchemaNode current = schemaNode;
-        while (current != null) {
-            if (builder.length() > 0) builder.insert(0, '/');
-            builder.insert(0, current.getClass().getSimpleName()
-                    + "(" + current.getIdentifier().toString() + ")");
-            SchemaNodeContainer parent = current.getParentSchemaNode();
-            if (parent instanceof SchemaNode) current = (SchemaNode) parent;
-            else current = null;
-        }
-        return builder.toString();
     }
 }

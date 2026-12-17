@@ -11,7 +11,7 @@ import org.yangcentral.yangkit.model.api.stmt.type.Bit;
 import org.yangcentral.yangkit.model.api.stmt.type.YangEnum;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -133,9 +133,9 @@ public class ProtoSchemaGenerator {
         FieldContext ctx = new FieldContext(path);
 
         if (dataNode instanceof Container) {
-            addContainerFields(msg, (Container) dataNode, ctx);
+            addDataDefContainerFields(msg, (Container) dataNode, ctx);
         } else if (dataNode instanceof YangList) {
-            addListFields(msg, (YangList) dataNode, ctx);
+            addDataDefContainerFields(msg, (YangList) dataNode, ctx);
         } else if (dataNode instanceof Anydata) {
             addOpaquePayloadFields(msg, ctx);
         } else if (dataNode instanceof Leaf || dataNode instanceof LeafList) {
@@ -158,83 +158,28 @@ public class ProtoSchemaGenerator {
     // Field building
     // =========================================================================
 
-    /** Adds fields for a container node to the message builder. */
-    private void addContainerFields(DescriptorProtos.DescriptorProto.Builder msg,
-                                    Container container, FieldContext ctx) {
-        List<DataDefinition> children = safeGetDataDefs(container);
-        if (children == null) return;
-        for (DataDefinition child : children) {
-            addDataDefinition(msg, child, ctx);
-        }
-    }
-
-    /** Adds fields from any DataDefContainer (notification, structure, etc.). */
     private void addDataDefContainerFields(DescriptorProtos.DescriptorProto.Builder msg,
                                            DataDefContainer container, FieldContext ctx) {
-        List<DataDefinition> children = safeGetDataDefs(container);
-        if (children == null) return;
-        for (DataDefinition child : children) {
-            addDataDefinition(msg, child, ctx);
-        }
-    }
-
-    /**
-     * Adds fields for a list node.
-     * Key fields are added first; then the remaining non-key leaf/container fields.
-     * Duplicate field names (a key field also appearing in the full child list)
-     * are suppressed.
-     */
-    private void addListFields(DescriptorProtos.DescriptorProto.Builder msg,
-                               YangList list, FieldContext ctx) {
-        Set<String> addedFields = new HashSet<>();
-
-        // 1. Key fields first
-        Key key = list.getKey();
-        if (key != null) {
-            try {
-                List<Leaf> keyLeaves = key.getkeyNodes();
-                if (keyLeaves != null) {
-                    for (Leaf kl : keyLeaves) {
-                        String snakeName = toSnakeCase(kl.getIdentifier().getLocalName());
-                        if (addedFields.add(snakeName)) {
-                            addLeafField(msg, kl, ctx);
-                        }
-                    }
+        ProtoFields layout = new ProtoFields(container);
+        for (Map.Entry<String, DataNode> entry : layout.fields.entrySet()) {
+            String name = entry.getKey();
+            DataNode child = entry.getValue();
+            if (child == null) {
+                if ("simple".equals(convention.getName())) {
+                    int slot = ctx.nextFieldNumber(ctx.path + "/" + name);
+                    msg.addReservedRange(DescriptorProtos.DescriptorProto.ReservedRange.newBuilder()
+                            .setStart(slot).setEnd(slot + 1));
                 }
-            } catch (Exception ignored) {}
-        }
-
-        // 2. All other children (skip already-added key fields)
-        List<DataDefinition> children = safeGetDataDefs(list);
-        if (children != null) {
-            for (DataDefinition child : children) {
-                String snakeName = childSnakeName(child);
-                if (snakeName != null && addedFields.add(snakeName)) {
-                    addDataDefinition(msg, child, ctx);
-                } else if (snakeName == null) {
-                    // composite children (Choice etc.) — no single name, just add
-                    addDataDefinition(msg, child, ctx);
-                }
+                continue;
             }
-        }
-    }
-
-    /** Dispatches a single DataDefinition to the appropriate field adder. */
-    private void addDataDefinition(DescriptorProtos.DescriptorProto.Builder msg,
-                                   DataDefinition child, FieldContext ctx) {
-        if (child instanceof Leaf) {
-            addLeafField(msg, (Leaf) child, ctx);
-        } else if (child instanceof LeafList) {
-            addLeafListField(msg, (LeafList) child, ctx);
-        } else if (child instanceof Container) {
-            addNestedMessageField(msg, (Container) child, ctx, false);
-        } else if (child instanceof YangList) {
-            addNestedMessageField(msg, (YangList) child, ctx, true);
-        } else if (child instanceof Anydata) {
-            addNestedMessageField(msg, (Anydata) child, ctx, false);
-        } else if (child instanceof Choice) {
-            // Flatten all cases into parent message (ygot convention)
-            flattenChoice(msg, (Choice) child, ctx);
+            String fieldPath = ctx.path + "/" + child.getIdentifier().getLocalName();
+            int number = ctx.nextFieldNumber(fieldPath);
+            if (child instanceof TypedDataNode) {
+                addTypedField(msg, name, number, ((TypedDataNode) child).getType(), fieldPath,
+                        child instanceof LeafList, ctx);
+            } else {
+                addNestedMessageField(msg, child, ctx, name, number);
+            }
         }
     }
 
@@ -248,30 +193,6 @@ public class ProtoSchemaGenerator {
     // -----------------------------------------------------------------------
     // Leaf field
     // -----------------------------------------------------------------------
-
-    private void addLeafField(DescriptorProtos.DescriptorProto.Builder msg,
-                              Leaf leaf, FieldContext ctx) {
-        if (leaf == null) return;
-
-        String fieldName = toSnakeCase(leaf.getIdentifier().getLocalName());
-        String fieldPath = ctx.path + "/" + leaf.getIdentifier().getLocalName();
-        int    fieldNum  = ctx.nextFieldNumber(fieldPath);
-        Type   type      = leaf.getType();
-
-        addTypedField(msg, fieldName, fieldNum, type, fieldPath, false, ctx);
-    }
-
-    private void addLeafListField(DescriptorProtos.DescriptorProto.Builder msg,
-                                  LeafList leafList, FieldContext ctx) {
-        if (leafList == null) return;
-
-        String fieldName = toSnakeCase(leafList.getIdentifier().getLocalName());
-        String fieldPath = ctx.path + "/" + leafList.getIdentifier().getLocalName();
-        int    fieldNum  = ctx.nextFieldNumber(fieldPath);
-        Type   type      = leafList.getType();
-
-        addTypedField(msg, fieldName, fieldNum, type, fieldPath, true, ctx);
-    }
 
     /**
      * Core method that builds a field descriptor for a typed (leaf / leaf-list) node.
@@ -358,19 +279,12 @@ public class ProtoSchemaGenerator {
     // -----------------------------------------------------------------------
 
     private void addNestedMessageField(DescriptorProtos.DescriptorProto.Builder parent,
-                                       DataNode child, FieldContext ctx, boolean repeated) {
-        if (child == null) return;
-
-        // Generate the nested message
+                                       DataNode child, FieldContext ctx, String fieldName, int fieldNum) {
         DescriptorProtos.DescriptorProto nested = generateMessage(child, ctx.path);
-        if (nested != null) {
-            parent.addNestedType(nested);
-        }
-
-        String fieldName = toSnakeCase(child.getIdentifier().getLocalName());
-        String fieldPath = ctx.path + "/" + child.getIdentifier().getLocalName();
-        int    fieldNum  = ctx.nextFieldNumber(fieldPath);
-        String typeName  = messageName(child); // relative name for nested types
+        String typeName = fieldName.equals(toSnakeCase(child.getIdentifier().getLocalName()))
+                ? messageName(child) : toPascalCase(fieldName);
+        parent.addNestedType(nested.toBuilder().setName(typeName));
+        boolean repeated = child instanceof YangList;
 
         DescriptorProtos.FieldDescriptorProto.Builder field =
                 DescriptorProtos.FieldDescriptorProto.newBuilder()
@@ -382,27 +296,6 @@ public class ProtoSchemaGenerator {
                                 ? DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED
                                 : DescriptorProtos.FieldDescriptorProto.Label.LABEL_OPTIONAL);
         parent.addField(field);
-    }
-
-    // -----------------------------------------------------------------------
-    // Choice/Case flattening
-    // -----------------------------------------------------------------------
-
-    /** Flattens all cases of a YANG choice into the parent message fields. */
-    private void flattenChoice(DescriptorProtos.DescriptorProto.Builder msg,
-                               Choice choice, FieldContext ctx) {
-        try {
-            List<Case> cases = choice.getCases();
-            if (cases == null) return;
-            for (Case c : cases) {
-                List<DataDefinition> caseDefs = safeGetDataDefs(c);
-                if (caseDefs != null) {
-                    for (DataDefinition def : caseDefs) {
-                        addDataDefinition(msg, def, ctx);
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
     }
 
     // -----------------------------------------------------------------------
@@ -722,29 +615,6 @@ public class ProtoSchemaGenerator {
     // =========================================================================
     // Utility
     // =========================================================================
-
-    /** Returns the snake_case name of a DataDefinition child, or null for composite nodes. */
-    private static String childSnakeName(DataDefinition child) {
-        if (child == null) return null;
-        return toSnakeCase(child.getIdentifier().getLocalName());
-    }
-
-    private static List<DataDefinition> safeGetDataDefs(DataDefContainer c) {
-        if (c == null) return null;
-        try {
-            if (c instanceof SchemaNodeContainer) {
-                // Protobuf fields represent the mounted data, including uses and augments.
-                List<DataDefinition> fields = new ArrayList<>();
-                for (DataNode node : ((SchemaNodeContainer) c).getDataNodeChildren()) {
-                    if (node.isActive()) fields.add(node);
-                }
-                return fields;
-            }
-            return c.getDataDefChildren();
-        } catch (Exception e) {
-            return null;
-        }
-    }
 
     private static List<SchemaNode> safeGetSchemaNodes(SchemaNodeContainer c) {
         if (c == null) return null;

@@ -63,6 +63,8 @@ public class ProtoCodecUtil {
                                            AnydataValidationContextResolver resolver,
                                            String sourcePath) {
         if (message == null) return;
+        ProtoFields layout = layoutOf(container);
+        if (layout == null) return;
 
         for (Descriptors.FieldDescriptor field : message.getDescriptorForType().getFields()) {
             if (field.isRepeated()) {
@@ -76,7 +78,7 @@ public class ProtoCodecUtil {
             String protoFieldName = field.getName(); // already snake_case
 
             // Find the matching YANG schema node
-            SchemaNode schemaNode = findSchemaNodeByProtoName(container, protoFieldName);
+            SchemaNode schemaNode = layout.fields.get(protoFieldName);
             if (schemaNode == null) continue;
 
             if (field.isRepeated()) {
@@ -166,13 +168,16 @@ public class ProtoCodecUtil {
                                          YangDataContainer yangDataContainer,
                                          ProtoCodecMode mode) {
         List<YangData<?>> children = yangDataContainer.getDataChildren();
-        if (children == null) return;
+        if (children == null || children.isEmpty()) return;
+        ProtoFields layout = layoutOf(yangDataContainer);
 
         for (YangData<?> child : children) {
             if (child == null || child.isDummyNode()) continue;
 
             SchemaNode schema = child.getSchemaNode();
-            String fieldName  = toSnakeCase(child.getQName().getLocalName());
+            String fieldName = layout != null && schema instanceof DataNode
+                    ? layout.name((DataNode) schema) : toSnakeCase(child.getQName().getLocalName());
+            if (fieldName == null) continue;
 
             Descriptors.FieldDescriptor fieldDesc =
                     messageBuilder.getDescriptorForType().findFieldByName(fieldName);
@@ -185,16 +190,14 @@ public class ProtoCodecUtil {
                 setLeafListField(messageBuilder, fieldDesc, (LeafListData<?>) child);
 
             } else if (schema instanceof Container || schema instanceof YangList) {
-                // Recurse into child codec
-                DynamicMessage childMsg = YangDataProtoCodec
-                        .getInstance(schema, mode)
-                        .serialize(child);
-                if (childMsg != null) {
-                    if (fieldDesc.isRepeated()) {
-                        messageBuilder.addRepeatedField(fieldDesc, childMsg);
-                    } else {
-                        messageBuilder.setField(fieldDesc, childMsg);
-                    }
+                // Reuse the exact nested descriptor chosen by the parent. A second
+                // lookup could race clearCache() and build an incompatible file.
+                DynamicMessage.Builder nested = DynamicMessage.newBuilder(fieldDesc.getMessageType());
+                serializeChildren(nested, (YangDataContainer) child, mode);
+                if (fieldDesc.isRepeated()) {
+                    messageBuilder.addRepeatedField(fieldDesc, nested.build());
+                } else {
+                    messageBuilder.setField(fieldDesc, nested.build());
                 }
             } else if (schema instanceof Anydata) {
                 DynamicMessage childMsg = YangDataProtoCodec
@@ -334,68 +337,10 @@ public class ProtoCodecUtil {
     // Schema node lookup
     // =========================================================================
 
-    /**
-     * Finds the YANG schema node whose snake_case name matches
-     * {@code protoFieldName} within the container's schema children.
-     *
-     * <p>Handles nested choice/case nodes by recursively searching case
-     * contents.
-     */
-    static SchemaNode findSchemaNodeByProtoName(YangDataContainer container,
-                                                String protoFieldName) {
-        SchemaNode schema = null;
-        if (container instanceof YangData) {
-            schema = ((YangData<?>) container).getSchemaNode();
-        }
-        if (schema instanceof SchemaNodeContainer) {
-            for (DataNode node : ((SchemaNodeContainer) schema).getDataNodeChildren()) {
-                if (node.isActive() && protoFieldName.equals(toSnakeCase(node.getIdentifier().getLocalName()))) {
-                    return node;
-                }
-            }
-            return null;
-        }
-        if (schema instanceof DataDefContainer) {
-            return searchInDataDefs((DataDefContainer) schema, protoFieldName);
-        }
-        return null;
-    }
-
-    private static SchemaNode searchInDataDefs(DataDefContainer container,
-                                               String protoFieldName) {
-        List<DataDefinition> children;
-        try {
-            children = container.getDataDefChildren();
-        } catch (Exception e) {
-            return null;
-        }
-        if (children == null) return null;
-
-        for (DataDefinition child : children) {
-            if (!(child instanceof SchemaNode)) continue;
-            SchemaNode sn = (SchemaNode) child;
-
-            if (child instanceof Choice) {
-                // Flatten choice: search inside all cases
-                Choice choice = (Choice) child;
-                try {
-                    List<Case> cases = choice.getCases();
-                    if (cases != null) {
-                        for (Case c : cases) {
-                            SchemaNode found = searchInDataDefs(c, protoFieldName);
-                            if (found != null) return found;
-                        }
-                    }
-                } catch (Exception ignored) {}
-                continue;
-            }
-
-            String snakeLocalName = toSnakeCase(sn.getIdentifier().getLocalName());
-            if (protoFieldName.equals(snakeLocalName)) {
-                return sn;
-            }
-        }
-        return null;
+    private static ProtoFields layoutOf(YangDataContainer container) {
+        if (!(container instanceof YangData)) return null;
+        SchemaNode schema = ((YangData<?>) container).getSchemaNode();
+        return schema instanceof DataDefContainer ? new ProtoFields((DataDefContainer) schema) : null;
     }
 
     // =========================================================================
@@ -472,8 +417,10 @@ public class ProtoCodecUtil {
             if (keys == null) {
                 return keyData;
             }
+            ProtoFields layout = new ProtoFields(list);
             for (Leaf keyLeaf : keys) {
-                String fieldName = toSnakeCase(keyLeaf.getIdentifier().getLocalName());
+                String fieldName = layout.name(keyLeaf);
+                if (fieldName == null) continue;
                 Descriptors.FieldDescriptor fieldDescriptor = message.getDescriptorForType().findFieldByName(fieldName);
                 if (fieldDescriptor == null || !message.hasField(fieldDescriptor)) {
                     continue;
