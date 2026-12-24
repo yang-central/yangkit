@@ -9,8 +9,8 @@ import org.yangcentral.yangkit.data.api.codec.AnydataValidationSupport;
 import org.yangcentral.yangkit.data.api.model.AnyDataData;
 import org.yangcentral.yangkit.data.api.model.YangDataDocument;
 import org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonCodec;
+import org.yangcentral.yangkit.data.codec.json.YangDataJsonCodec;
 import org.yangcentral.yangkit.data.impl.model.AnyDataDataImpl;
-import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.Anydata;
 
 /**
@@ -52,19 +52,10 @@ public class AnyDataDataProtoCodec extends YangDataProtoCodec<Anydata, AnyDataDa
                         "JSON content must be an object.", validatorResultBuilder);
                 return data;
             }
-            if (jsonNode.isEmpty()) {
-                return data;
-            }
-            YangSchemaContext payloadSchemaContext = AnydataValidationSupport.resolveSchemaContext(
-                    getSchemaNode(), getSourcePath(), getSchemaContext(),
-                    getAnydataValidationContextResolver(), payloadValue, validatorResultBuilder);
-            if (payloadSchemaContext == null) {
-                return data;
-            }
-            YangDataDocumentJsonCodec documentJsonCodec = new YangDataDocumentJsonCodec(payloadSchemaContext);
-            YangDataDocument dataDocument = documentJsonCodec.deserialize(jsonNode, validatorResultBuilder,
-                    getAnydataValidationContextResolver());
-            data.setValue(dataDocument);
+            // Decode the embedded payload with the same root semantics as JSON anydata.
+            return (AnyDataData) YangDataJsonCodec.getInstance(getSchemaNode(),
+                    getAnydataValidationContextResolver(), getSourcePath())
+                    .deserialize(jsonNode, validatorResultBuilder);
         } catch (JsonProcessingException exception) {
             AnydataValidationSupport.recordInvalidContent(
                     getSchemaNode(), getSourcePath(), payloadValue,
