@@ -528,22 +528,52 @@ public class YangAbstractDataContainer implements YangDataContainer {
         return validatorResultBuilder.build();
     }
 
+    // A missing uses, augment or non-presence container is required only if some
+    // mandatory descendant is applicable in this instance. Keep the temporary
+    // ancestors attached while evaluating relative XPath expressions.
+    private boolean requiredWhenAbsent(YangDataContainer parent, SchemaNode node, String filter)
+            throws YangDataException, JaxenException {
+        boolean inherited = (node instanceof Container || node instanceof VirtualSchemaNode)
+                && !(node instanceof MandatorySupport);
+        if (!inherited) {
+            // Virtual uses nodes have no schema path. Apply the selection at the constraint.
+            if (filter != null && !isWithinPartialSelection(node, filter)) {
+                return false;
+            }
+            if (!(node instanceof WhenSupport) || ((WhenSupport) node).getWhen() == null) {
+                return true;
+            }
+        }
+
+        YangData<?> dummy = new YangDataBuilder().getYangData(node, null);
+        dummy.setDummyNode(true);
+        parent.addChild(dummy);
+        try {
+            if (!dummy.checkWhen()) {
+                return false;
+            }
+            if (!inherited) {
+                return true;
+            }
+            boolean onlyConfig = YangDataUtil.onlyConfig(parent);
+            for (SchemaNode child : ((SchemaNodeContainer) node).getSchemaNodeChildren()) {
+                if (child.isActive() && (!onlyConfig || child.isConfig())
+                        && child.isMandatory() && requiredWhenAbsent((YangDataContainer) dummy, child, filter)) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            parent.removeChild(dummy.getIdentifier());
+        }
+    }
+
     private ValidatorResult checkMandatory(SchemaNode schemaNode, List<YangData<?>> matchedData) {
         ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder();
         if(schemaNode.isMandatory()){
             if(matchedData.isEmpty()){
-                String partialDataFilter = getPartialDataFilter();
-                if (partialDataFilter != null
-                        && !isWithinPartialSelection(schemaNode, partialDataFilter)) {
-                    return validatorResultBuilder.build();
-                }
-                //if have when condition, valuate this when condition,if true, report error
-                YangData<?> dummyNode = new YangDataBuilder().getYangData(schemaNode,null);
-                dummyNode.setDummyNode(true);
                 try {
-                    self.addChild(dummyNode);
-                    boolean result = dummyNode.checkWhen();
-                    if(result){
+                    if (requiredWhenAbsent(self, schemaNode, getPartialDataFilter())) {
                         ValidatorRecordBuilder<AbsolutePath,YangData<?>> validatorRecordBuilder =
                                 new ValidatorRecordBuilder<>();
                         validatorRecordBuilder.setErrorTag(ErrorTag.DATA_MISSING);
@@ -553,9 +583,7 @@ public class YangAbstractDataContainer implements YangDataContainer {
                                 + schemaNode.getIdentifier().getQualifiedName()));
                         validatorResultBuilder.addRecord(validatorRecordBuilder.build());
                     }
-                    self.removeChild(dummyNode.getIdentifier());
                 } catch (YangDataException | JaxenException e) {
-                    self.removeChild(dummyNode.getIdentifier());
                     logger.warn("Failed to check when condition for mandatory node {}: {}", schemaNode.getIdentifier().getQualifiedName(), e.getMessage());
                 }
             }
