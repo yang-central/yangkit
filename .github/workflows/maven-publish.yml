@@ -23,11 +23,13 @@ jobs:
           distribution: temurin
           java-version: '17'
           server-id: central
-          server-username: CENTRAL_USERNAME
-          server-password: CENTRAL_PASSWORD
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
 
-      - name: Check release version
+      - name: Check Maven credential references and release version
         run: |
+          grep -Fq '${env.CENTRAL_USERNAME}' "$HOME/.m2/settings.xml"
+          grep -Fq '${env.CENTRAL_PASSWORD}' "$HOME/.m2/settings.xml"
           version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
@@ -40,7 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: yang-central/yangkit-common
-          ref: f808936195886d87deca87800a294207afbca5af
+          ref: 36a6b74981471cdbe569005de41bf042a8b907b3
           path: yangkit-common
           persist-credentials: false
       - name: Install common for this rehearsal
