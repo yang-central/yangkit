@@ -144,6 +144,8 @@ mvn clean install
 ### 🆕 New in Version 1.8.1
 
 - Evaluate descendant `when` conditions before reporting missing data under `uses` or non-presence containers. Active `min-elements` constraints still apply ([#34](https://github.com/yang-central/yangkit/issues/34)).
+- Continue checking mandatory siblings if a `when` expression fails to evaluate.
+- Return XPath numbers from `enum-value()`, including numeric `NaN` for an empty node set or a non-enumeration first node.
 - Preserve a single top-level JSON data node when resolving absolute `leafref` paths. See [JSON document roots](yangkit-data-json-codec/README.md#json-document-roots) for the resulting tree and serialized form ([#49](https://github.com/yang-central/yangkit/issues/49)).
 
 ### 🆕 New in Version 1.8.0

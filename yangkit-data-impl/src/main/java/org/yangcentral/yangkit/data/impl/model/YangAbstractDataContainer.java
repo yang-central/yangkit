@@ -528,10 +528,21 @@ public class YangAbstractDataContainer implements YangDataContainer {
         return validatorResultBuilder.build();
     }
 
+    private boolean requiredWhenAbsent(YangDataContainer parent, SchemaNode node, String filter) {
+        try {
+            return evaluateMissingNode(parent, node, filter);
+        } catch (YangDataException | JaxenException e) {
+            // A failed condition leaves this branch undecided. Keep checking its siblings.
+            logger.warn("Failed to check when condition for mandatory node {}: {}",
+                    node.getIdentifier().getQualifiedName(), e.getMessage());
+            return false;
+        }
+    }
+
     // A missing uses, augment or non-presence container is required only if some
     // mandatory descendant is applicable in this instance. Keep the temporary
     // ancestors attached while evaluating relative XPath expressions.
-    private boolean requiredWhenAbsent(YangDataContainer parent, SchemaNode node, String filter)
+    private boolean evaluateMissingNode(YangDataContainer parent, SchemaNode node, String filter)
             throws YangDataException, JaxenException {
         boolean inherited = (node instanceof Container || node instanceof VirtualSchemaNode)
                 && !(node instanceof MandatorySupport);
@@ -572,19 +583,15 @@ public class YangAbstractDataContainer implements YangDataContainer {
         ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder();
         if(schemaNode.isMandatory()){
             if(matchedData.isEmpty()){
-                try {
-                    if (requiredWhenAbsent(self, schemaNode, getPartialDataFilter())) {
-                        ValidatorRecordBuilder<AbsolutePath,YangData<?>> validatorRecordBuilder =
-                                new ValidatorRecordBuilder<>();
-                        validatorRecordBuilder.setErrorTag(ErrorTag.DATA_MISSING);
-                        validatorRecordBuilder.setErrorPath((self instanceof YangDataDocument)?new AbsolutePath():
-                                ((YangData)self).getPath());
-                        validatorRecordBuilder.setErrorMessage(new ErrorMessage("missing mandatory schema node:"
-                                + schemaNode.getIdentifier().getQualifiedName()));
-                        validatorResultBuilder.addRecord(validatorRecordBuilder.build());
-                    }
-                } catch (YangDataException | JaxenException e) {
-                    logger.warn("Failed to check when condition for mandatory node {}: {}", schemaNode.getIdentifier().getQualifiedName(), e.getMessage());
+                if (requiredWhenAbsent(self, schemaNode, getPartialDataFilter())) {
+                    ValidatorRecordBuilder<AbsolutePath,YangData<?>> validatorRecordBuilder =
+                            new ValidatorRecordBuilder<>();
+                    validatorRecordBuilder.setErrorTag(ErrorTag.DATA_MISSING);
+                    validatorRecordBuilder.setErrorPath((self instanceof YangDataDocument)?new AbsolutePath():
+                            ((YangData)self).getPath());
+                    validatorRecordBuilder.setErrorMessage(new ErrorMessage("missing mandatory schema node:"
+                            + schemaNode.getIdentifier().getQualifiedName()));
+                    validatorResultBuilder.addRecord(validatorRecordBuilder.build());
                 }
             }
             else {
