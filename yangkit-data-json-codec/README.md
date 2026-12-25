@@ -20,7 +20,7 @@ It is typically used together with `yangkit-data-api`, `yangkit-data-impl`, and 
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-json-codec</artifactId>
-    <version>1.7.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -43,6 +43,27 @@ ValidatorResultBuilder validatorResultBuilder = new ValidatorResultBuilder();
 YangDataDocument document = new YangDataDocumentJsonCodec(schemaContext)
         .deserialize(jsonNode, validatorResultBuilder);
 ```
+
+### JSON document roots
+
+The document codec expects a single root member. From 1.8.1, if the schema defines
+`network:device` as a top-level data node, both inputs below produce the same tree.
+
+```json
+{"network:device":{"name":"router-1"}}
+```
+
+```json
+{"ietf-restconf:data":{"network:device":{"name":"router-1"}}}
+```
+
+The document contains the `device` node, so absolute paths start at that node.
+Code that previously read `name` directly from the document for the first input
+should now access it through `device`. Serialization writes the second form with
+one `ietf-restconf:data` envelope. Use that envelope to supply several top-level
+data nodes together. Explicit document roots such as `sx:structure` retain their
+existing behavior. Embedded `anydata` payloads keep their own document roots,
+so their children remain directly accessible through `AnyDataData.getValue()`.
 
 ### Deserialize through the parser facade
 

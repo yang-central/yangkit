@@ -23,8 +23,8 @@ import org.yangcentral.yangkit.data.api.codec.AnydataValidationSupport;
 import org.yangcentral.yangkit.data.api.model.AnyDataData;
 import org.yangcentral.yangkit.data.api.model.YangDataDocument;
 import org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonCodec;
+import org.yangcentral.yangkit.data.codec.json.YangDataJsonCodec;
 import org.yangcentral.yangkit.data.impl.model.AnyDataDataImpl;
-import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.model.api.stmt.Anydata;
 
 /**
@@ -72,19 +72,9 @@ public class AnyDataDataCborCodec extends YangDataCborCodec<Anydata, AnyDataData
                     "CBOR content must decode to a map.", validatorResultBuilder);
             return anyDataData;
         }
-        if (jsonNode.isEmpty()) {
-            return anyDataData;
-        }
-        YangSchemaContext payloadSchemaContext = AnydataValidationSupport.resolveSchemaContext(
-                getSchemaNode(), getSourcePath(), getSchemaContext(),
-                getAnydataValidationContextResolver(), jsonNode, validatorResultBuilder);
-        if (payloadSchemaContext == null) {
-            return anyDataData;
-        }
-        YangDataDocumentJsonCodec documentJsonCodec = new YangDataDocumentJsonCodec(payloadSchemaContext);
-        YangDataDocument dataDocument = documentJsonCodec.deserialize(jsonNode, validatorResultBuilder,
-                getAnydataValidationContextResolver());
-        anyDataData.setValue(dataDocument);
-        return anyDataData;
+        // Decode the embedded payload with the same root semantics as JSON anydata.
+        return (AnyDataData) YangDataJsonCodec.getInstance(getSchemaNode(),
+                getAnydataValidationContextResolver(), getSourcePath())
+                .deserialize(jsonNode, validatorResultBuilder);
     }
 }
