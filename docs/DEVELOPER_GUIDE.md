@@ -1,1017 +1,419 @@
-# YangKit Developer Guide
+# YangKit developer guide
 
-## Table of Contents
+YangKit parses YANG and YIN, builds a schema, validates instance data and converts
+data between Java objects and JSON, XML, Protocol Buffers or CBOR. This guide
+targets **[YangKit 1.8.1](https://github.com/yang-central/yangkit/releases/tag/v1.8.1)**
+on Maven Central. YangKit is distributed under the [Apache License 2.0](../LICENSE).
 
-1. [Project Overview](#project-overview)
-2. [Quick Start](#quick-start)
-3. [Architecture Design](#architecture-design)
-4. [Core Modules Details](#core-modules-details)
-5. [Development Environment Setup](#development-environment-setup)
-6. [Build and Deployment](#build-and-deployment)
-7. [Coding Standards](#coding-standards)
-8. [Testing Standards](#testing-standards)
-9. [FAQ](#faq)
-10. [Contributing Guide](#contributing-guide)
+> **Working on schema memory?** The experimental read-only compiler and source
+> repository live on `codex/schema-memory`. The branch shares the 1.8.1 POM
+> version, but those APIs are absent from the published 1.8.1 JARs.
+> See [Schema memory development](#schema-memory-development).
 
----
+[Quick start](#quick-start) · [Architecture](#architecture) · [Development setup](#development-setup) · [Tests](#testing) · [Coding standards](#coding-standards) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing) · [Releases](#releases) · [Version history](#version-history)
 
-## Project Overview
+## Quick start
 
-### Introduction
+The example loads an inventory model, decodes a JSON document, checks an
+absolute `leafref` and serializes the validated document. Use an empty directory
+outside the YangKit checkout with JDK 17 and Maven 3.9.
 
-YangKit is a YANG modeling language toolkit with implemented and tested support for major parts of [RFC 7950](https://datatracker.ietf.org/doc/html/rfc7950) and [RFC 6020](https://datatracker.ietf.org/doc/html/rfc6020), together with JSON, XML, Protocol Buffers, and CBOR codec support. It provides an end-to-end solution from YANG file parsing and XPath evaluation to multiple data encoding/decoding formats.
+### 1. Create a Maven project
 
-### Key Features
-
-- **YANG Parser**: Based on ANTLR4, with tested core support for YANG 1.1 and compatibility-oriented coverage for YANG 1.0
-- **XPath Evaluator**: Full XPath 1.0 implementation for YANG data validation
-- **Multiple Encoding Formats**:
-  - JSON (tested core RFC 7951 scenarios)
-  - XML (tested core RFC 7950 Section 8 scenarios)
-  - Protocol Buffers
-  - CBOR (tested core RFC 9254 scenarios) - New in v1.5.0
-- **Data Validation**: Comprehensive validation based on YANG schema
-- **Modular Design**: Clear API/Impl separation architecture
-
-### Version Information
-
-- **Current Version**: 1.7.0
-- **Java Version**: Java 8+
-- **Build Tool**: Maven 3.6+
-- **License**: Apache License 2.0
-
----
-
-## Quick Start
-
-### Installation
-
-#### Build from Source
-
-```bash
-git clone https://github.com/yang-central/yangkit.git
-cd yangkit
-mvn clean install
-```
-
-#### Maven Dependencies
-
-Add the following dependencies to your `pom.xml`:
+Save this as `pom.xml`. The JSON codec pulls in the parser and data
+implementation. For a schema-only application, use the
+[`yangkit-parser` dependency](../README.md#yangkit-parser) on its own.
 
 ```xml
-<!-- Basic dependencies -->
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-parser</artifactId>
-    <version>1.7.0</version>
-</dependency>
-
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-model-api</artifactId>
-    <version>1.7.0</version>
-</dependency>
-
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-model-impl</artifactId>
-    <version>1.7.0</version>
-</dependency>
-
-<!-- Data codecs (choose as needed) -->
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-data-json-codec</artifactId>
-    <version>1.7.0</version>
-</dependency>
-
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-data-xml-codec</artifactId>
-    <version>1.7.0</version>
-</dependency>
-
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-data-proto-codec</artifactId>
-    <version>1.7.0</version>
-</dependency>
-
-<dependency>
-    <groupId>io.github.yang-central.yangkit</groupId>
-    <artifactId>yangkit-data-cbor-codec</artifactId>
-    <version>1.7.0</version>
-</dependency>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>example</groupId>
+    <artifactId>inventory-demo</artifactId>
+    <version>1.0-SNAPSHOT</version>
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>11</maven.compiler.source>
+        <maven.compiler.target>11</maven.compiler.target>
+        <yangkit.version>1.8.1</yangkit.version>
+    </properties>
+    <dependencies>
+        <dependency>
+            <groupId>io.github.yang-central.yangkit</groupId>
+            <artifactId>yangkit-data-json-codec</artifactId>
+            <version>${yangkit.version}</version>
+        </dependency>
+    </dependencies>
+</project>
 ```
 
-### Hello World Example
+### 2. Define the model
+
+Save `inventory.yang` next to the POM. A device can select only a port
+that exists in its list.
+
+```yang
+module inventory {
+  yang-version 1.1;
+  namespace "urn:example:inventory";
+  prefix inv;
+
+  container device {
+    list port {
+      key "name";
+      leaf name { type string; }
+    }
+    leaf selected {
+      type leafref { path "/inv:device/inv:port/inv:name"; }
+      mandatory true;
+    }
+  }
+}
+```
+
+### 3. Parse, validate and serialize
+
+Save this class as `src/main/java/InventoryDemo.java`. Check three results
+separately. Schema validation checks the model, decoding reports malformed
+input, and document validation evaluates constraints against actual data.
 
 ```java
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.yangcentral.yangkit.common.api.validate.ValidatorResult;
+import org.yangcentral.yangkit.common.api.validate.ValidatorResultBuilder;
+import org.yangcentral.yangkit.data.api.model.YangDataDocument;
+import org.yangcentral.yangkit.data.codec.json.YangDataDocumentJsonCodec;
+import org.yangcentral.yangkit.model.api.schema.YangSchemaContext;
 import org.yangcentral.yangkit.parser.YangYinParser;
-import org.yangcentral.yangkit.model.api.stmt.Module;
-import org.yangcentral.yangkit.model.api.stmt.Container;
-import org.yangcentral.yangkit.data.api.model.YangData;
-import org.yangcentral.yangkit.data.codec.json.ContainerDataJsonCodec;
-import com.google.gson.Gson;
 
-public class HelloWorld {
+public class InventoryDemo {
+    private static void check(String stage, ValidatorResult result) {
+        if (!result.isOk()) {
+            throw new IllegalArgumentException(stage + " failed. " + result);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        // 1. Parse YANG file
-        Module module = YangYinParser.parse("path/to/module.yang");
-        
-        // 2. Get container schema
-        Container container = module.getDataNodeChildren().get(0);
-        
-        // 3. Create JSON codec
-        ContainerDataJsonCodec jsonCodec = new ContainerDataJsonCodec(container);
-        
-        // 4. Deserialize JSON data
-        String json = "{\"my-container\": {\"leaf\": \"value\"}}";
-        YangData<?> data = jsonCodec.deserialize(json);
-        
-        System.out.println("Successfully parsed YANG data!");
-    }
-}
-```
-
----
-
-## Architecture Design
-
-See the [Schema memory refactoring proposal (中文)](docs/design/schema-memory.md) for the design of shared grouping definitions, per-instance schema nodes, and memory benchmarks.
-
-### Layered Architecture
-
-YangKit adopts a clear layered architecture design:
-
-```
-┌─────────────────────────────────────┐
-│         Application Layer           │
-│    (Your Application Code)          │
-└─────────────────────────────────────┘
-              ↓
-┌─────────────────────────────────────┐
-│         Codec Layer                 │
-│  (JSON/XML/Proto/CBOR Codecs)       │
-└─────────────────────────────────────┘
-              ↓
-┌─────────────────────────────────────┐
-│      Data Model Layer               │
-│    (yangkit-data-impl)              │
-└─────────────────────────────────────┐
-              ↓
-┌─────────────────────────────────────┐
-│     YANG Model Layer                │
-│   (yangkit-model-impl)              │
-└─────────────────────────────────────┐
-              ↓
-┌─────────────────────────────────────┐
-│      Parser Layer                   │
-│     (yangkit-parser)                │
-└─────────────────────────────────────┘
-```
-
-### Module Dependencies
-
-```
-yangkit-examples
-    ├── yangkit-data-json-codec
-    ├── yangkit-data-xml-codec
-    ├── yangkit-data-proto-codec
-    └── yangkit-data-cbor-codec
-            ↓
-    yangkit-data-impl
-            ↓
-    yangkit-model-impl ← yangkit-xpath-impl
-            ↓                   ↓
-    yangkit-data-api    yangkit-xpath-api
-            ↓                   ↓
-    yangkit-model-api ← yangkit-parser
-```
-
-### Design Patterns
-
-1. **API/Impl Separation**: Each module has independent API and implementation packages
-2. **Factory Pattern**: Use factory classes to create instances (e.g., `YangDataBuilderFactory`)
-3. **Strategy Pattern**: Different codec implementations share a unified interface
-4. **Builder Pattern**: Use Builder pattern to construct complex objects
-
----
-
-## Core Modules Details
-
-### 1. yangkit-parser
-
-**Functionality**: YANG file parser
-
-**Core Classes**:
-- `YangYinParser`: Main parser entry
-- `YangLexer`: Lexer
-- `YangParser`: Parser
-
-**Usage Example**:
-```java
-// Parse single YANG file
-Module module = YangYinParser.parse("module.yang");
-
-// Parse all YANG files in directory
-YangSchemaContext context = YangYinParser.parse("/path/to/yang/files");
-
-// Get modules
-List<Module> modules = context.getModules();
-```
-
-### 2. yangkit-model-api & yangkit-model-impl
-
-**Functionality**: API definition and implementation of YANG model elements
-
-**Core Interfaces/Classes**:
-- `Module`: YANG module
-- `Container`: Container node
-- `Leaf`: Leaf node
-- `LeafList`: Leaf list
-- `List`: List node
-- `Choice`: Choice node
-- `Case`: Case node
-- `AnyData`: Any data node
-- `Rpc`: RPC operation
-- `Notification`: Notification node
-
-**Type System**:
-```java
-// Get leaf type
-Leaf leaf = ...;
-TypeDefinition typeDef = leaf.getType();
-
-// Get type constraints
-LengthConstraint length = typeDef.getLength();
-PatternConstraint pattern = typeDef.getPattern();
-RangeConstraint range = typeDef.getRange();
-```
-
-### 3. yangkit-xpath-api & yangkit-xpath-impl
-
-**Functionality**: XPath parser and evaluator
-
-**Core Classes**:
-- `XPathParser`: XPath expression parser
-- `XPathEvaluator`: XPath evaluator
-
-**Usage Example**:
-```java
-// Create XPath evaluator
-XPathEvaluator evaluator = new XPathEvaluator();
-
-// Set context
-evaluator.setContext(dataNode);
-
-// Evaluate XPath expression
-String result = evaluator.evaluate("/container/leaf");
-
-// XPath with variables
-evaluator.setVariable("name", "value");
-List<Node> nodes = evaluator.evaluate("//leaf[name=$name]");
-```
-
-### 4. yangkit-data-api & yangkit-data-impl
-
-**Functionality**: YANG data representation and manipulation
-
-**Core Classes**:
-- `YangData`: Data node base class
-- `YangDataDocument`: Data document
-- `YangDataContainer`: Data container
-- `LeafData`: Leaf data
-- `ContainerData`: Container data
-- `ListData`: List data
-
-**Data Manipulation**:
-```java
-// Create data
-ContainerData containerData = new ContainerDataImpl(container);
-LeafData leafData = new LeafDataImpl(leaf, "value");
-containerData.addDataChild(leafData);
-
-// Access data
-List<YangData<?>> children = containerData.getDataChildren();
-YangData<?> child = containerData.getDataChild(identifier);
-
-// Remove data
-containerData.removeDataChild(identifier);
-```
-
-### 5. yangkit-data-json-codec
-
-**Functionality**: JSON codec (RFC 7951)
-
-**Usage Example**:
-```java
-// Deserialize
-String json = "{\"container\": {\"leaf\": \"value\"}}";
-ContainerDataJsonCodec codec = new ContainerDataJsonCodec(container);
-ContainerData data = codec.deserialize(json);
-
-// Serialize
-String jsonString = codec.serialize(data);
-```
-
-### 6. yangkit-data-xml-codec
-
-**Functionality**: XML codec (RFC 7950 Section 8)
-
-**Usage Example**:
-```java
-import org.dom4j.Document;
-import org.dom4j.DocumentHelper;
-
-// Deserialize
-String xml = "<container xmlns='urn:example'><leaf>value</leaf></container>";
-Document doc = DocumentHelper.parseText(xml);
-ContainerDataXmlCodec codec = new ContainerDataXmlCodec(container);
-ContainerData data = codec.deserialize(doc);
-
-// Serialize
-Element element = codec.serialize(data);
-String xmlString = element.asXML();
-```
-
-### 7. yangkit-data-proto-codec
-
-**Functionality**: Protocol Buffers codec
-
-**Usage Example**:
-```java
-import com.google.protobuf.DynamicMessage;
-
-// Create codec
-ContainerDataProtoCodec protoCodec = new ContainerDataProtoCodec(container);
-
-// Serialize
-DynamicMessage message = protoCodec.serialize(containerData);
-byte[] bytes = message.toByteArray();
-
-// Deserialize
-DynamicMessage protoMessage = DynamicMessage.parseFrom(descriptor, bytes);
-ContainerData data = protoCodec.deserialize(protoMessage, validatorResultBuilder);
-```
-
-### 8. yangkit-data-cbor-codec
-
-**Functionality**: CBOR codec (RFC 9254) - New in v1.5.0
-
-**Usage Example**:
-```java
-// Serialize
-ContainerDataCborCodec cborCodec = new ContainerDataCborCodec(container);
-byte[] cborBytes = cborCodec.serialize(containerData);
-
-// Deserialize
-ContainerData data = cborCodec.deserialize(cborBytes, validatorResultBuilder);
-```
-
----
-
-## Development Environment Setup
-
-### Required Tools
-
-1. **JDK 8+**
-   ```bash
-   java -version
-   ```
-
-2. **Maven 3.6+**
-   ```bash
-   mvn -version
-   ```
-
-3. **Git**
-   ```bash
-   git --version
-   ```
-
-### IDE Configuration
-
-#### IntelliJ IDEA
-
-1. Import project: `File → Open → Select yangkit directory`
-2. Select `Open as Maven Project`
-3. Wait for Maven dependencies to download
-4. Configure code style: `Settings → Editor → Code Style → Java`
-   - Tab size: 3
-   - Indent: 3
-   - Continuation indent: 6
-
-#### Eclipse
-
-1. Import project: `File → Import → Existing Maven Projects`
-2. Select yangkit root directory
-3. Select all submodules
-4. Complete import
-
-### Build Options
-
-```bash
-# Clean and compile
-mvn clean compile
-
-# Compile without tests
-mvn clean compile -DskipTests
-
-# Compile specific module
-mvn clean compile -pl yangkit-parser -am
-```
-
----
-
-## Build and Deployment
-
-### Local Build
-
-```bash
-# Full build (with tests)
-mvn clean install
-
-# Skip tests
-mvn clean install -DskipTests
-
-# Run specific test only
-mvn clean test -Dtest=XmlCodecDataTestString
-```
-
-### Release Build
-
-```bash
-# Generate Javadoc
-mvn javadoc:javadoc
-
-# Generate source package
-mvn source:jar
-
-# Deploy to Maven Central (requires configuration)
-mvn clean deploy -P release
-```
-
-### Module Build Order
-
-Maven automatically handles module dependency order:
-
-1. yangkit-xpath-api
-2. yangkit-model-api
-3. yangkit-data-api
-4. yangkit-xpath-impl
-5. yangkit-model-impl
-6. yangkit-parser
-7. yangkit-data-impl
-8. yangkit-data-json-codec
-9. yangkit-data-xml-codec
-10. yangkit-data-proto-codec
-11. yangkit-data-cbor-codec
-12. yangkit-examples
-
-### Troubleshooting
-
-#### Common Issue 1: Compilation Errors
-
-```bash
-# Clean and recompile
-mvn clean
-mvn dependency:purge-local-repository
-mvn install
-```
-
-#### Common Issue 2: Test Failures
-
-```bash
-# View detailed test output
-mvn test -X
-
-# Run only failed tests
-mvn test -Dtest.failingSince=xxx
-```
-
----
-
-## Coding Standards
-
-### Naming Conventions
-
-#### Class Naming
-
-```java
-// Use PascalCase
-public class YangDataDocument {}
-public class ContainerDataImpl {}
-
-// Interfaces use descriptive names
-public interface SchemaNode {}
-public interface DataDefinition {}
-
-// Abstract classes use Abstract prefix
-public abstract class AbstractYangCodec {}
-```
-
-#### Method Naming
-
-```java
-// getter/setter
-public String getName() { ... }
-public void setName(String name) { ... }
-
-// Boolean values use is/has/can prefixes
-public boolean isValid() { ... }
-public boolean hasChildren() { ... }
-
-// Collection operations use add/remove/get
-public void addChild(YangData child) { ... }
-public void removeChild(DataIdentifier id) { ... }
-public List<YangData> getChildren() { ... }
-```
-
-#### Variable Naming
-
-```java
-// Use camelCase
-String moduleName = "example";
-List<Module> modules = new ArrayList<>();
-
-// Constants use uppercase
-public static final String VERSION_11 = "1.1";
-
-// Avoid single-letter variables (except loop counters)
-for (int i = 0; i < count; i++) { ... }
-```
-
-### Code Organization
-
-#### File Structure
-
-```
-// 1. Package declaration
-package org.yangcentral.yangkit.data.codec;
-
-// 2. Import declarations (alphabetical order)
-import java.util.List;
-import org.yangcentral.yangkit.model.api.stmt.Container;
-
-// 3. Class declaration
-public class ContainerDataCodec {
-    
-    // 4. Constant declarations
-    private static final String TAG = "ContainerDataCodec";
-    
-    // 5. Field declarations
-    private final Container schemaNode;
-    
-    // 6. Constructors
-    public ContainerDataCodec(Container schemaNode) {
-        this.schemaNode = schemaNode;
-    }
-    
-    // 7. Public methods
-    public YangData deserialize(String data) {
-        // Implementation
-    }
-    
-    // 8. Private methods
-    private void validate() {
-        // Implementation
-    }
-    
-    // 9. Getter/Setter
-    public Container getSchemaNode() {
-        return schemaNode;
-    }
-}
-```
-
-### Comment Standards
-
-```
-/**
- * XML codec for Container data.
- * 
- * <p>Provides serialization and deserialization functionality between Container data nodes and XML format.</p>
- * 
- * @author Frank Feng
- * @since 1.0.0
- */
-public class ContainerDataXmlCodec extends TypedDataXmlCodec<Container, ContainerData<?>> {
-    
-    /**
-     * Deserialize XML data to ContainerData object.
-     *
-     * @param element XML element
-     * @param validatorResultBuilder Validation result builder
-     * @return Deserialized ContainerData object, null if failed
-     * @throws YangDataXmlCodecException When XML format is invalid
-     */
-    @Override
-    protected ContainerData<?> buildData(Element element, 
-                                         ValidatorResultBuilder validatorResultBuilder) {
-        // Implementation
-    }
-}
-```
-
-### Exception Handling
-
-```java
-// Use specific exception types
-try {
-    YangData<?> data = codec.deserialize(xml);
-} catch (YangCodecException e) {
-    logger.error("Failed to deserialize data", e);
-    throw e;
-} catch (IOException e) {
-    logger.error("IO error during deserialization", e);
-    throw new YangDataXmlCodecException("IO error", e);
-}
-
-// Include context information when logging exceptions
-if (validationFailed) {
-    logger.error("Validation failed for leaf '{}': {}", 
-                 leaf.getName(), 
-                 value, 
-                 exception);
-}
-```
-
----
-
-## Testing Standards
-
-### Testing Framework
-
-- **JUnit 5**: Main testing framework
-- **AssertJ**: Fluent assertions (optional)
-- **Mockito**: Mock objects (if needed)
-
-### Test Directory Structure
-
-```
-src/test/
-├── java/
-│   └── org/yangcentral/yangkit/
-│       ├── codec/
-│       │   └── xml/
-│       │       └── test/
-│       │           ├── XmlCodecBasicTest.java
-│       │           └── type/
-│       │               ├── XmlCodecDataTestString.java
-│       │               └── XmlCodecDataTestUint8.java
-│       └── parser/
-│           └── YangYinParserTest.java
-└── resources/
-    └── type/
-        ├── string/
-        │   ├── string.yang
-        │   ├── valid1.xml
-        │   └── invalid1.xml
-        └── uint8/
-            ├── uint8.yang
-            └── test.xml
-```
-
-### Test Case Writing
-
-#### Basic Test Structure
-
-```java
-package org.yangcentral.yangkit.data.codec.xml.test.type;
-
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
-
-public class XmlCodecDataTestString {
-    
-    private static final String YANG_FILE = "type/string/string.yang";
-    
-    @Test
-    public void validNormal() throws Exception {
-        XmlCodecTypeTestFunc.expectedNoError(
-            "type/string/valid1.xml", 
-            YANG_FILE
-        );
-    }
-    
-    @Test
-    public void invalidPattern() throws Exception {
-        XmlCodecTypeTestFunc.expectedError(
-            "type/string/invalid1.xml", 
-            YANG_FILE
-        );
-    }
-}
-```
-
-#### Test Helper Methods
-
-```java
-public class XmlCodecTypeTestFunc {
-    
-    /**
-     * Expect deserialization to succeed with no errors
-     */
-    public static void expectedNoError(String xmlFile, String yangFile) 
-            throws Exception {
-        // Load YANG schema
-        YangSchemaContext schemaContext = loadYangSchema(yangFile);
-        
-        // Load XML data
-        String xmlContent = loadXmlContent(xmlFile);
-        
-        // Deserialize
-        ValidatorResultBuilder builder = new ValidatorResultBuilder();
-        YangData<?> data = deserialize(xmlContent, schemaContext, builder);
-        
-        // Verify
-        ValidatorResult result = builder.build();
-        assertTrue(result.isOk(), 
-                   () -> "Validation should pass but got errors: " + 
-                   result.getRecords());
-        assertNotNull(data, "Data should not be null");
-    }
-    
-    /**
-     * Expect deserialization to fail or validation errors
-     */
-    public static void expectedError(String xmlFile, String yangFile) 
-            throws Exception {
-        // Load YANG schema
-        YangSchemaContext schemaContext = loadYangSchema(yangFile);
-        
-        // Load XML data
-        String xmlContent = loadXmlContent(xmlFile);
-        
-        // Deserialize
-        ValidatorResultBuilder builder = new ValidatorResultBuilder();
-        YangData<?> data = deserialize(xmlContent, schemaContext, builder);
-        
-        // Verification should fail
-        ValidatorResult result = builder.build();
-        assertFalse(result.isOk(), 
-                    "XML deserialization should fail for invalid data");
-    }
-}
-```
-
-### Test Resource File Standards
-
-#### YANG File Naming
-
-```
-{module-name}.yang
-Examples:
-- string.yang
-- uint8.yang
-- test-types.yang
-```
-
-#### XML File Naming
-
-```
-{scenario}{constraint}.xml
-Examples:
-- valid1.xml          # Valid scenario 1
-- validNormal.xml     # Normal valid data
-- invalidPattern.xml  # Pattern validation failure
-- invalidLength.xml   # Length validation failure
-```
-
-#### YANG File Writing Standards
-
-``yang
-module test-string-type {
-    yang-version 1.1;
-    namespace "urn:xml:test:string";
-    prefix xst;
-    
-    // Avoid metadata that may cause validation errors
-    // organization, contact, description are optional
-    
-    revision 2024-03-28 {
-        description "Initial version.";
-    }
-    
-    container string-container {
-        config false;
-        
-        // Clear comments explaining test purpose
-        leaf normal {
-            type string;
+        YangSchemaContext schema = YangYinParser.parse("inventory.yang");
+        check("Schema validation", schema.validate());
+
+        ObjectMapper mapper = new ObjectMapper();
+        String selected = args.length == 0 ? "eth0" : args[0];
+        String json = "{\"inventory:device\":{\"port\":[{\"name\":\"eth0\"}],"
+                + "\"selected\":" + mapper.writeValueAsString(selected) + "}}";
+        YangDataDocumentJsonCodec codec = new YangDataDocumentJsonCodec(schema);
+        ValidatorResultBuilder errors = new ValidatorResultBuilder();
+        YangDataDocument document = codec.deserialize(mapper.readTree(json), errors);
+        check("JSON decoding", errors.build());
+        if (document == null) {
+            throw new IllegalArgumentException("Expected one JSON root member");
         }
-        
-        leaf pattern {
-            type string {
-                pattern "[0-9]{3}-[0-9]{4}";
-            }
-        }
-        
-        // Note: Use correct range/length syntax
-        leaf ranged {
-            type uint8 {
-                range "10..200";  // Correct
-                // range "min 50";  // Wrong! Should be "min..50"
-            }
-        }
+        check("Document validation", document.validate());
+        System.out.println(codec.serialize(document));
     }
 }
 ```
 
-### Test Coverage Requirements
+### 4. Run both cases
 
-- **Statement Coverage**: ≥ 80%
-- **Branch Coverage**: ≥ 70%
-- **Boundary Condition Tests**: Must include minimum, maximum, null values, etc.
-- **Negative Tests**: Each validation rule needs corresponding failure test cases
+Run these commands in the directory containing the POM on macOS or Linux.
 
-### Running Tests
-
-```bash
-# Run all tests
-mvn test
-
-# Run specific test class
-mvn test -Dtest=XmlCodecDataTestString
-
-# Run specific test method
-mvn test -Dtest=XmlCodecDataTestString#invalidPattern
-
-# View test report
-mvn surefire-report:report
+```sh
+mvn -q compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+java -cp "target/classes:$(cat target/classpath.txt)" InventoryDemo
 ```
 
----
+The serialized document has this content. Member order and whitespace may vary.
 
-## FAQ
-
-### Q1: How to debug YANG parsing errors?
-
-```java
-try {
-    Module module = YangYinParser.parse("module.yang");
-} catch (YangParserException e) {
-    System.err.println("Parse error at line " + e.getLine() + 
-                       ", column " + e.getColumn());
-    System.err.println("Message: " + e.getMessage());
-    e.printStackTrace();
-}
+```json
+{"ietf-restconf:data":{"inventory:device":{"port":[{"name":"eth0"}],"selected":"eth0"}}}
 ```
 
-### Q2: How to handle circular dependent YANG modules?
+Now select a missing port. This command should exit with a validation error
+at `/inv:device/inv:selected`.
 
-```java
-// Use YangSchemaContext to automatically resolve dependencies
-YangSchemaContext context = YangYinParser.parse("/path/to/modules");
-
-// Manually add dependent modules
-context.addModule(importedModule);
+```sh
+java -cp "target/classes:$(cat target/classpath.txt)" InventoryDemo eth9
 ```
 
-### Q3: How to customize type validation?
+The JSON field uses the **module name** `inventory`. The YANG path uses the
+declared **prefix** `inv`. In 1.8.1, decoding preserves the top-level
+`device` in the data tree. A bare single member and the equivalent wrapped
+document produce the same tree. For several top-level nodes, supply a single
+`ietf-restconf:data` envelope. See [JSON document roots](../yangkit-data-json-codec/README.md#json-document-roots).
 
-```java
-public class CustomLeafDataCodec extends LeafDataXmlCodec {
-    
-    @Override
-    protected LeafData buildData(Element element, 
-                                 ValidatorResultBuilder builder) {
-        LeafData leafData = super.buildData(element, builder);
-        
-        // Add custom validation logic
-        if (!customValidate(leafData)) {
-            builder.addRecord(new ValidatorRecord.Builder<String, Element>()
-                .setSeverity(Severity.ERROR)
-                .setErrorMessage("Custom validation failed")
-                .build());
-        }
-        
-        return leafData;
-    }
-}
+## Architecture
+
+A schema describes what data may exist. A `YangDataDocument` holds the values
+for a particular request or device. Keep those lifetimes separate. A schema
+can outlive many documents, and a single request should use one schema version
+from decoding through validation and serialization.
+
+### Follow the data through the modules
+
+| Task | Modules | Where to start |
+| --- | --- | --- |
+| Load models and resolve imports | [yangkit-parser](../yangkit-parser/README.md) | `YangYinParser.parse(...)` returns a `YangSchemaContext`. Validate it before walking the tree. |
+| Inspect the schema | [yangkit-model-api](../yangkit-model-api/README.md) and [yangkit-model-impl](../yangkit-model-impl/README.md) | Use `Module`, `Container`, `YangList`, `Leaf`, `Choice` and `Case`. Read a leaf's `Type` and `getRestriction()` for type constraints. |
+| Evaluate expressions | [yangkit-xpath-api](../yangkit-xpath-api/README.md) and [yangkit-xpath-impl](../yangkit-xpath-impl/README.md) | Trace `when`, `must` and `leafref` from the declaration to its context node. A relative path depends on the current instance. |
+| Read or edit data | [yangkit-data-api](../yangkit-data-api/README.md) and [yangkit-data-impl](../yangkit-data-impl/README.md) | Start at `YangDataDocument`. Traverse containers and typed values through the public interfaces. Check validation after edits. |
+| Run end-to-end examples | [yangkit-examples](../yangkit-examples) | Inspect the [App6 models](../yangkit-examples/src/main/resources/App6/yangs) for a multi-module input. |
+
+Each module uses the Maven group `io.github.yang-central.yangkit`. Keep
+YangKit modules on the same release. Maven resolves the build order from the
+[parent POM](../pom.xml) and the module POMs.
+
+### Choose a codec
+
+| Format | Module | Behavior to check |
+| --- | --- | --- |
+| JSON | [yangkit-data-json-codec](../yangkit-data-json-codec/README.md) | Jackson `JsonNode` input, module-qualified root names, annotations and literal types. |
+| XML | [yangkit-data-xml-codec](../yangkit-data-xml-codec/README.md) | Use `YangDataDocumentXmlCodec` with a dom4j document. Preserve namespace URIs and distinguish document and fragment parsing. |
+| Protocol Buffers | [yangkit-data-proto-codec](../yangkit-data-proto-codec/README.md) | Match the descriptor and codec mode to the writer. SIMPLE uses primitive proto3 fields. YGOT uses wrapper types and hash-based field numbers. |
+| CBOR | [yangkit-data-cbor-codec](../yangkit-data-cbor-codec/README.md) | Start with name-based encoding. Review the module's SID coverage before exchanging SID-based messages. |
+
+Use [anydata validation options](../yangkit-data-api/README.md) when a payload
+needs its own schema. Register a payload context or resolver for the enclosing
+node. Test both missing mappings and invalid payloads. For JSON, embedded
+`anydata` keeps its own document root.
+
+### Traverse a schema
+
+For a directory of models, pass the directory to `YangYinParser.parse` and
+include all dependencies. After validation, use `schema.getModules()` for
+declarations, `getSchemaNodeChildren()` for the schema structure including
+virtual nodes, and `getDataNodeChildren()` for the data fields. The last
+query traverses through constructs such as `uses` and `choice`.
+
+For example, a UI displaying two instances of the same grouping may reuse
+field descriptions. Its form bindings still need the instance path and a
+schema version. Using a leaf's local name alone can bind two controls to the
+same value. Check `isActive()` before rendering feature-dependent fields.
+
+## Development setup
+
+Use Git, a JDK and Maven. The module compiler settings target Java 8 bytecode.
+The [Java CI workflow](../.github/workflows/maven.yml) runs on JDK 11 and the
+[release workflow](../.github/workflows/maven-publish.yml) uses JDK 17. JDK 17
+and Maven 3.9 are a convenient local combination. Check which Java installation
+Maven uses with `mvn -version`.
+
+```sh
+git clone https://github.com/yang-central/yangkit.git
+cd yangkit
+git switch --detach v1.8.1
+mvn -B -ntp clean verify
 ```
 
-### Q4: Performance optimization suggestions
+For development, create a branch from your intended base. In IntelliJ IDEA
+or Eclipse, import the root POM as an existing Maven project. Match the IDE
+JDK to Maven, reload the reactor after POM changes and keep source encoding at
+UTF-8. Run the following commands from the checkout root.
 
-1. **Reuse codec instances**: Codecs are stateless and can be reused
-2. **Batch processing**: Use batch APIs for large amounts of data
-3. **Cache Schema**: Avoid parsing the same YANG files repeatedly
+| Goal | Command |
+| --- | --- |
+| Compile parser and dependencies | `mvn -pl yangkit-parser -am compile` |
+| Run the full test suite | `mvn test` |
+| Build, test and verify all modules | `mvn -B -ntp clean verify` |
+| Package without generating Javadoc | `mvn package -Dmaven.javadoc.skip=true` |
+| Install a release checkout for local consumers | `mvn clean install` |
 
-```java
-// Good practice
-Map<String, ContainerDataJsonCodec> codecCache = new ConcurrentHashMap<>();
+### API documentation
 
-ContainerDataJsonCodec getCodec(Container schema) {
-    return codecCache.computeIfAbsent(
-        schema.getIdentifier().toString(),
-        key -> new ContainerDataJsonCodec(schema)
-    );
-}
+A full build attaches a Javadoc JAR to each module. From the checkout root,
+inspect the parser documentation locally with JDK 17 after `mvn clean verify`.
+
+```sh
+mkdir -p yangkit-parser/target/api-docs
+(cd yangkit-parser/target/api-docs && jar xf ../yangkit-parser-1.8.1-javadoc.jar)
 ```
 
----
+Open `yangkit-parser/target/api-docs/index.html` in a browser. For another
+module or version, substitute the corresponding directory and JAR name.
 
-## Contributing Guide
+### Schema memory development
 
-### Submission Process
+Use the development branch to evaluate these APIs. It still declares version
+1.8.1. Running `install` in this checkout could overwrite released artifacts
+in your local Maven cache. Use `verify` for an isolated build, or choose a
+separate local Maven repository if you need to install the branch.
 
-1. **Fork the project**
-2. **Create feature branch**: `git checkout -b feature/amazing-feature`
-3. **Commit changes**: `git commit -m 'Add amazing feature'`
-4. **Push to branch**: `git push origin feature/amazing-feature`
-5. **Create Pull Request**
-
-### Commit Message Convention
-
-```
-<type>(<scope>): <subject>
-
-<body>
-
-<footer>
+```sh
+git fetch origin codex/schema-memory
+git switch codex/schema-memory
+mvn -B -ntp clean verify
 ```
 
-**Type**:
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation update
-- `style`: Code style adjustment
-- `refactor`: Refactoring
-- `test`: Test related
-- `chore`: Build/tools related
+| Input and use case | Loading strategy |
+| --- | --- |
+| Published release, editable models, YIN, specialized loader options | Keep the existing `YangYinParser.parse(...)` or YANG Library path, then validate. |
+| Large repeated groupings, read-only traversal, supported YANG subset | `YangYinParser.compileReadOnly(...)` returns a validated context. Rebuild to make changes. |
+| Editable UTF-8 YANG with features or submodules | `YangYinParser.parseWithRepository(...)` reuses source information. Call `validate()` on each context. |
 
-**Example**:
+The two experimental loaders can take a caller-owned `YangSourceRepository`.
+Scope it to a service or trust domain. Contexts retain their own bindings,
+paths and diagnostics. Cache limits control repository retention, while the
+application controls how many live contexts and documents it keeps.
+
+Read the [design and measurements](design/schema-memory.md) for implementation
+details and the [migration and rollback guide](design/schema-memory-migration.md)
+for supported inputs, unsupported constructs, version swaps, API checks and
+soak tests. Those measurements used the builds listed in the design document.
+
+## Testing
+
+The modules use JUnit Jupiter. Put Java tests under `src/test/java` in the
+module that owns the behavior. Keep related YANG and data fixtures together
+under `src/test/resources`. Use short descriptive names such as
+`inventory.yang`, `valid.json` and `missing-port.json`. Synthetic fixtures make
+tests reproducible without private device models.
+
+### Run a focused test
+
+Use `-am` to build prerequisite modules. The Surefire option lets those
+modules finish even if they have no matching class. Check the report in the
+target module to confirm that the requested test actually ran.
+
+```sh
+mvn -pl yangkit-data-json-codec -am test \
+  -Dtest=JsonDataRootTest -Dsurefire.failIfNoSpecifiedTests=false
+
+mvn -pl yangkit-data-xml-codec -am test \
+  '-Dtest=XmlCodecDataTestString#invalidPattern' \
+  -Dsurefire.failIfNoSpecifiedTests=false
 ```
-feat(proto-codec): add CBOR codec support
 
-- Implement CBOR serialization/deserialization
-- Add RFC 9254 compliance tests
-- Update documentation
+Look under each module's `target/surefire-reports/` for text and XML reports.
+Check skips as well as failures. Some memory, collection and soak workloads
+require explicit system properties. Use the commands in the
+[migration guide](design/schema-memory-migration.md#reproduce-rollback-and-soak-tests)
+to run those checks separately.
 
-Closes #123
-```
+### Design a regression test
 
-### Code Review Checklist
+1. Reduce the problem to a model and the smallest payload that shows it.
+   Keep the module name, namespace, path and revisions that affect resolution.
+2. Validate the schema first. Check decoder records separately from
+   `document.validate()` so an earlier failure cannot satisfy a later assertion.
+3. Pair each valid case with a failing one. Include boundaries such as an
+   absent field, an empty container and the minimum and maximum cardinalities.
+4. Assert the error tag, path and count where relevant. Round-trip valid data
+   and verify values, ordering and namespace bindings.
+5. If model sharing is involved, repeat at two sites and in independent
+   contexts. Revalidate the first document after checking the second.
 
-- [ ] Code follows coding standards
-- [ ] Added necessary unit tests
-- [ ] All tests pass
-- [ ] Updated documentation
-- [ ] No breaking backward compatibility
-- [ ] Added appropriate comments
+For working examples, see [absolute JSON leafrefs](../yangkit-data-json-codec/src/test/java/org/yangcentral/yangkit/data/codec/json/test/JsonDataRootTest.java),
+[conditional mandatory nodes](../yangkit-data-xml-codec/src/test/java/org/yangcentral/yangkit/data/codec/xml/test/ConditionalMandatoryTest.java)
+and [XML string constraints](../yangkit-data-xml-codec/src/test/java/org/yangcentral/yangkit/data/codec/xml/test/type/XmlCodecDataTestString.java).
+The guide's coverage targets are 80% statement coverage and 70% branch
+coverage. The current Java CI job runs Maven verification without a separate
+percentage gate.
 
----
+## Coding standards
 
-## Appendix
+- Follow the surrounding module's formatting. Use PascalCase for types,
+  camelCase for methods and variables, and upper snake case for constants.
+  Use descriptive names for interfaces and the existing `Impl` convention
+  for implementation classes.
+- Keep public contracts in the API modules. Use `instanceof Leaf` or
+  `instanceof YangList` where behavior depends on node kind. A cast to a
+  concrete implementation can break another valid view of the same interface.
+- Group related fields, constructors, public entry points and private helpers.
+  Document ownership, mutability, nullability, checked exceptions and any
+  difference between declared and effective values in public Javadoc.
+- Catch specific exceptions and preserve their causes. Include source or
+  data paths where useful. Keep credentials, private payloads and device
+  identifiers out of public test fixtures and diagnostic logs.
+- Avoid process-wide caches of contexts or mutable codecs keyed by node name.
+  Concurrent requests should use independent document and evaluation state.
 
-### A. References
+## Troubleshooting
 
-- [RFC 7950 - YANG 1.1](https://datatracker.ietf.org/doc/html/rfc7950)
-- [RFC 7951 - JSON Encoding](https://datatracker.ietf.org/doc/html/rfc7951)
-- [RFC 9254 - CBOR Encoding](https://datatracker.ietf.org/doc/html/rfc9254)
-- [ANTLR4 Documentation](https://www.antlr.org/antlr4-docs/)
-- [Protocol Buffers Documentation](https://developers.google.com/protocol-buffers)
+### Parsing succeeds but validation fails
 
-### B. Contact Information
+Read the diagnostics from `schema.validate()`. Check the module's namespace,
+revision, imports, includes and prefixes. Supply the complete dependency set.
+For circular dependencies, trace the reported declarations and reduce the
+cycle to a small test case. Preserve warnings as well as errors when comparing
+two loaders. A successful result can have a null `getRecords()` value.
 
-- **Project Homepage**: https://github.com/yang-central/yangkit
-- **Issue Reporting**: https://github.com/yang-central/yangkit/issues
-- **Email**: fengchongllly@gmail.com
+### A leafref target exists but the path fails
 
-### C. Version History
+Start with the decoded data tree. Check for a missing top-level node, a
+namespace mismatch or a relative path evaluated from the wrong parent.
+Repeat the [quick start](#quick-start) with and without the target value.
+For partial payloads, check the selected filter and whether the target is
+present in the supplied data.
 
-#### v1.7.0 (2026)
-- ✨ YANG Library integration for loading and matching modules by revision
-- ✨ Explicit `LenientValidationOptions` API with strict validation as the default
-- ✨ Strict anydata validation with a shared validation context across codecs
-- 🔧 XML codec list-key reuse and recursive child deserialization cleanup
-- 🐛 Fixed unique-constraint validation when schema paths are null
-- 🔧 Deferred identity `base` resolution during schema build
-- ✨ YANG structure JSON message parsing
-- 📝 Expanded tests and CI coverage
+### A type constraint requires custom handling
 
-#### v1.6.0 (2024)
-- 🔧 Fixed XML codec type validation issues
-- 📝 Improved test coverage for all codecs
-- 🐛 Fixed YANG module naming conventions
-- ✨ Enhanced XML codec schema node lookup
-- 📚 Added comprehensive developer guide
+Check the leaf's `getType().getRestriction()` and any inherited typedef first.
+Prefer model constraints such as `range`, `length`, `pattern` and `must` for
+portable validation. For a custom extension, test registration, diagnostics
+and cleanup with the original loader before considering read-only compilation.
 
-#### v1.5.0 (2024)
-- ✨ New CBOR codec module
-- ✨ Improved Proto codec performance
-- 🐛 Fixed XML codec type validation issues
-- 📝 Improved test coverage
+### Maven resolves the wrong implementation
 
-#### v1.4.0 (2023)
-- ✨ New Proto codec module
-- 🔧 Optimized XPath evaluator performance
+Inspect `mvn dependency:tree` from the consuming project. Check the group,
+version and local repository. Use a separate repository for experimental
+builds that reuse a release version. For reactor compilation errors, run
+`mvn -pl <module> -am clean verify` with the actual module name and inspect
+the first failing module.
 
-#### v1.0.0 (2022)
-- 🎉 Initial release
+## Contributing
 
----
+Fork the repository, create a topic branch from the intended base, run the
+focused tests and verify the reactor before opening a pull request. Include
+a minimal reproducer for fixes. Changes specific to the memory experiment
+should target `codex/schema-memory` while it remains under evaluation.
 
-*Last updated: October 30, 2026*
+Use a concise commit subject such as `fix(json): preserve the root of a leafref path`.
+Common types include `feat`, `fix`, `docs`, `style`, `refactor`, `test` and `chore`.
+Explain the reason for a change in the body and link related issues.
 
+### Review checklist
+
+- [ ] Tests cover the intended behavior, invalid inputs and boundary cases.
+- [ ] Public signatures, caller-visible behavior and wire compatibility have been checked.
+- [ ] New diagnostics preserve relevant source and data paths.
+- [ ] The full Maven build passes and any skipped tests are explained.
+- [ ] Examples, module documentation and migration notes agree with the code.
+
+For questions or bug reports, use the [issue tracker](https://github.com/yang-central/yangkit/issues).
+Include the YangKit and JDK versions, a minimal model, input data and the
+expected and actual results.
+
+## Releases
+
+The [Maven Central workflow](../.github/workflows/maven-publish.yml) selects
+the build steps according to the GitHub event.
+
+| Event | Result |
+| --- | --- |
+| Push to a `release/**` branch | Rehearse signing with a temporary key, build the Central bundle with upload disabled and verify its signatures. |
+| Publish a stable GitHub Release | Verify that the tag is `v` followed by the POM version. Sign and upload using repository secrets, then wait for Maven Central to report publication. |
+
+For a new release, align the parent, modules, dependency examples and release
+notes. Check the rehearsal and the merged build. Target the verified commit
+when publishing the GitHub Release. Drafts and prereleases are excluded from
+the publication path. A stable release triggers automatic publication, so
+check the final workflow result and retrieve the artifacts from Central.
+Keep signing keys and Central credentials in GitHub Actions secrets.
+
+## Version history
+
+| Release | Changes relevant to developers |
+| --- | --- |
+| [1.8.1](https://github.com/yang-central/yangkit/releases/tag/v1.8.1) | Preserves single JSON data roots and absolute leafrefs. Checks mandatory descendants only when applicable, isolates sibling XPath failures and returns numeric `enum-value()` results, including `NaN`. |
+| [1.8.0](https://github.com/yang-central/yangkit/releases/tag/v1.8.0) | Loads advertised submodules, supports partial data and notification leafref validation, adds XML fragment handling and improves JSON annotations and literal types. |
+| [1.7.0](https://github.com/yang-central/yangkit/releases/tag/v1.7.0) | YANG Library revision matching, strict and lenient validation, shared anydata options, XML list-key reuse, identity and unique fixes and structure JSON parsing. |
+| 1.6.0 | XML validation and lookup improvements, shared anydata validation context and a developer guide. |
+| 1.5.0 | CBOR support, Proto performance work and XML validation fixes. |
+| 1.4.0 | Protocol Buffers codec and XPath improvements. |
+| 1.0.0 | Initial release. |
+
+## References
+
+- [YANG 1.1 (RFC 7950)](https://www.rfc-editor.org/rfc/rfc7950) and [YANG 1.0 (RFC 6020)](https://www.rfc-editor.org/rfc/rfc6020)
+- [JSON encoding (RFC 7951)](https://www.rfc-editor.org/rfc/rfc7951) and [metadata annotations (RFC 7952)](https://www.rfc-editor.org/rfc/rfc7952)
+- [CBOR encoding (RFC 9254)](https://www.rfc-editor.org/rfc/rfc9254)
+- [Protocol Buffers documentation](https://protobuf.dev/)

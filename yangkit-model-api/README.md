@@ -15,7 +15,7 @@ add the maven dependency to your pom.xml
         <dependency>
             <groupId>io.github.yang-central.yangkit</groupId>
             <artifactId>yangkit-model-api</artifactId>
-            <version>1.0.0</version>
+            <version>1.8.1</version>
         </dependency>
 ## Documentation
-[Javadoc](apidocs/index.html)
+[Build and read the API documentation](../docs/DEVELOPER_GUIDE.md#api-documentation)

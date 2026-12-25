@@ -1,28 +1,28 @@
-# 多设备 SchemaContext 迁移与回退
+# Migrating and rolling back device schema contexts
 
-本指南适用于 `codex/schema-memory` 上的试点。原有解析入口继续可用。将加载方式作为每套设备模型的显式配置，先在隔离环境对照，再选择少量设备试用。业务 YANG、适配 grouping 和设备数据都保持原样。
+This guide covers the experimental APIs on `codex/schema-memory`. The [schema memory design](schema-memory.md) records the implementation and measurements. For published YangKit 1.8.1 APIs, see the [developer guide](../DEVELOPER_GUIDE.md). Choose a loading mode per device model set, compare results offline and pilot with a few devices. Keep the service YANG, adapter groupings and device data unchanged.
 
-## 选择入口
+## Choose an entry point
 
-| 模型要求 | 入口 | 调用方责任 |
+| Model requirements | Entry point | Caller responsibilities |
 |---|---|---|
-| 多处 uses 展开、界面只读查询，语法已支持 | `YangYinParser.compileReadOnly(source, repository)` | 提供完整依赖。成功返回时已完成校验 |
-| 完整可写语句树、feature 或子模块，输入是 UTF-8 YANG | `YangYinParser.parseWithRepository(directory, repository)` | 调用 `validate()` 检查结果。每套仍展开 uses |
-| YIN、已有 YANG Library 选择策略、宽松选项、自定义工厂或回退 | 保持接入应用原来的解析方法及配置 | 保留原字符集、依赖、feature、revision、校验选项和插件注册 |
+| Repeated uses, read-only UI queries and supported syntax | `YangYinParser.compileReadOnly(source, repository)` | Include all dependencies. A successful return includes validation. |
+| Editable tree, features or submodules in UTF-8 YANG | `YangYinParser.parseWithRepository(directory, repository)` | Call `validate()`. Each context still expands uses. |
+| YIN, existing YANG Library selection, leniency, custom factories or rollback | Keep the application's original loader and settings | Preserve charset, dependencies, features, revisions, validation options and plugin registration. |
 
-在同一信任域内复用一个仓库。逐文件匹配内容，完整语法检查还要求输入顺序与语句工厂版本相同。缓存适合多厂商共享基础模块的情况。只读入口不自动回退。对 `UNSUPPORTED` 做兼容性评审，确认调用方允许后另行选择旧入口。对 `INVALID_MODEL`、语法错误或解码错误，保留现网版本并定位输入问题。
+Share one repository within a trust domain. Files match by content. Full grammar reuse also requires matching input order and statement factory generation. This benefits vendors sharing base modules. Read-only compilation never falls back automatically. Review `UNSUPPORTED` and select the original loader only if the caller allows it. For `INVALID_MODEL`, syntax or decoding errors, keep the active version and investigate the input.
 
-## 升级 Protobuf SIMPLE
+## Upgrade Protobuf SIMPLE
 
-相同模型从 main 的 `1dfb9338` 升级时，先对比旧、新描述符中每个消息的字段编号、类型、是否重复及嵌套路径。旧字段保持历史编号，失活字段预留编号，新增的挂载字段追加在后。多模块扩展同名字段可能带有模块后缀。使用本模块的编解码器时由同一套 QName 映射处理。
+For an unchanged model, compare message field numbers, types, repetition and nested paths against the previous descriptors. The historical comparison used main at `1dfb9338`. Existing fields keep their numbers, inactive fields reserve theirs and new fields introduced through groupings follow them. Module suffixes distinguish collisions across modules. The bundled codecs use one QName mapping.
 
-- 如果曾用 M5.1 等中间版本写入数据，保留写入版本与描述符。中间版本可能将 `added` 编为 1、`original` 编为 2，而 main 和 M5.2 中 `original` 为 1。两个字段类型相同时，仅凭消息字节无法确定来自哪个版本。按来源版本解码，核对字段语义后再用目标版本重新编码。
-- SIMPLE 顺序编号受模型内容影响。变更声明、挂载或设备模块集合时，应连同数据保留原描述符或版本索引。回退旧版时，旧读者无法呈现新增字段。若要回写，请先保留原消息，避免应用重建数据时丢弃未知字段。
-- 新版本使用新 Context 即可隔离描述符。如果在原 Context 内直接改写已生成描述符的模块，需在停止相关并发读写后对使用的每个 `ProtoDescriptorManager` 调用 `clearCache()`，再重新取得描述符。这会清除该管理器下所有模块的缓存。
+- Keep the writer version and descriptor for data written by interim builds such as M5.1. An interim build may have assigned 1 to `added` and 2 to `original`, whereas main and M5.2 assigned 1 to `original`. When both fields have the same type, bytes alone cannot identify the writer. Decode with its descriptor, verify field semantics and re-encode with the target build.
+- SIMPLE numbers depend on model contents. Retain descriptors or a version index with data when declarations, sites or device module sets change. Older readers cannot display new fields after rollback. Preserve the original message before writing back, since rebuilding data can discard unknown fields.
+- A fresh context isolates descriptors for a new version. If you edit a module in place after generating descriptors, stop concurrent access, call `clearCache()` on each `ProtoDescriptorManager` in use and reacquire descriptors. This clears all modules cached by that manager.
 
-## 发布一套新模型
+## Publish a model version
 
-每套模型维护独立的当前版本。为一次发布冻结输入目录和依赖，校验并比对完成前不要对外可见。下面的示例假设原入口使用严格校验、全部模块位于同一 UTF-8 目录，并且一个版本对应一个新的 Context 对象。已有 YANG Library 或设备专用设置时，回退分支直接调用原有加载函数。
+Maintain an independent active version per model set. Freeze the input directory and dependencies for each publication. Keep candidates private until validation and comparison finish. This example assumes strict parsing of one UTF-8 directory with a fresh context per version. For YANG Library or device-specific settings, call your existing loader in the rollback path.
 
 ```java
 final YangSourceRepository sources = new YangSourceRepository(128, 64L << 20);
@@ -37,27 +37,27 @@ boolean publish(File revision, boolean useReadOnly) throws Exception {
         candidate = YangYinParser.parse(revision);
         if (!candidate.validate().isOk()) return false;
     }
-    // 在此检查应用的字段快照、关键路径和必须具备的操作。
+    // Compare field snapshots, critical paths and required operations here.
     return active.compareAndSet(previous, candidate);
 }
 ```
 
-- 同一设备的排队任务应在入队时记录期望版本，避免过期任务覆盖新发布。若发布动作已经开始，示例中的原子比较可以拦截并发提交。发布失败或取消就丢弃候选，避免在后台任务中直接写入当前版本。
-- 一个请求只读取一次 `active.get()`，表单、数据文档、XPath 和编解码使用这同一套 Context。旧请求结束后解除引用。跨版本保存完整实例路径和版本标识，重新在对应版本查找节点。
-- 优先保留 DataNode 引用，按需读取 Context、路径和有效子语句。限制加载并发、同时存活的版本数及 UI 缓存生命周期。仓库限额只能管理仓库持有的对象。
-- 通过 `stats()` 观察文件命中与逐出、完整检查命中与构建、估算字节、在途任务。另记录请求与实际模式、拒绝原因、校验结果、构建耗时、GC 后存活堆、分配和峰值。监控标签不要包含设备标识、源码、实际路径或字段值。
+- For queued device updates, capture the expected version when enqueueing so stale jobs cannot replace a newer publication. The atomic comparison above protects overlapping calls after publication starts. Discard failed or cancelled candidates. Background tasks should never mutate the active version directly.
+- Call `active.get()` once per request. Use that context for forms, documents, XPath and codecs, then release references when the request ends. To locate a node later, save the full instance path and version ID and resolve it within that version.
+- Prefer retaining DataNode references and reading contexts, paths and effective substatements on demand. Limit concurrent builds, live versions and UI cache lifetimes. Repository limits cover only objects it retains.
+- Use `stats()` for file hits and evictions, grammar hits and builds, estimated bytes and in-flight work. Separately record requested and actual modes, rejection reasons, validation, build duration, post-GC live heap, allocation and peak usage. Exclude device IDs, source text, real paths and field values from metric labels.
 
-## 演练回退
+## Rehearse rollback
 
-1. 暂停该设备的新发布并撤销排队任务。记录上一次通过验收的输入与选项。让已打开的表单继续持有原版本。
-2. 优先使用仍可用的上一个有效版本。需要重建时，从该版本的冻结输入走原加载和校验路径。若堆预算容不下两版，转移至另一进程构建。不要原地修改只读节点。
-3. 校验成功且应用字段比对通过后，原子切换新请求。检查旧请求能完成，失效候选不能覆盖回退结果。旧请求排空后释放 UI、文档和 Context 的强引用。
-4. 如果怀疑仓库内容有问题，停止向该实例分派新构建，然后调用 `sources.clear()`。其他设备共享该仓库时也会失去缓存命中。此操作不会释放仍被请求持有的模型，也不会中断已在执行的任务。
-5. 比较回退前后的字段顺序、路径、类型、默认值、约束与诊断。先在测试环境用不同值验证 A、B 两处挂载的往返，再决定是否恢复发布。
+1. Pause publication for the device and cancel queued updates. Record the last accepted inputs and options. Leave open forms on their existing version.
+2. Prefer the last valid version if it is still available. Otherwise, rebuild from its frozen inputs using the original loader and validator. Use a separate process if both versions cannot fit in memory. Leave read-only nodes untouched.
+3. After validation and field comparison, atomically switch new requests. Verify that existing requests finish and stale candidates cannot overwrite the rollback. Release strong references to UI state, documents and contexts as requests drain.
+4. If the repository may be compromised by stale entries, stop sending it new builds and call `sources.clear()`. Other devices sharing it will lose cache hits. Active requests retain their models and running tasks can still finish.
+5. Compare field order, paths, types, defaults, constraints and diagnostics before and after rollback. In a test environment, round-trip distinct values at sites A and B before resuming publication.
 
-## 核对既有 API
+## Check existing APIs
 
-在仓库根目录用同一 JDK 17、Maven 和 Python 3 比较两个版本。以下示例在临时目录展开 M5 的基线与当前提交，不修改工作区。复测其他基线时替换提交号。
+Run from the repository root with the same JDK 17, Maven and Python 3 for both versions. The example exports the M5 baseline and current commit to a temporary directory and leaves the working tree alone. Replace `1dfb9338` with `v1.8.1` to compare with the published release. The historical baseline may require its original snapshot dependencies.
 
 ```sh
 (
@@ -85,15 +85,15 @@ boolean publish(File revision, boolean useReadOnly) throws Exception {
 )
 ```
 
-- 第二次打包用候选版本编译基线测试源码，验证已有调用能否继续编译。
-- [签名检查](../../tools/check-schema-api.py) 用 `javap -protected -s -constants` 比较各模块既有类型、成员声明及 JVM 描述符。既有声明缺失或变化、在既有类型上增加抽象方法都会导致失败。普通新增成员单独列出。同步修饰符不参与比较。
-- 最后一条 Maven 命令跳过 `test-compile`，用基线编译的测试类直接调用候选版本，检查旧字节码的链接和行为。以上检查不能保证所有下游重载调用、反射或序列化场景均兼容。
+- The second package command recompiles baseline test sources against candidate production code to check source compatibility.
+- The [signature check](../../tools/check-schema-api.py) uses `javap -protected -s -constants` to compare existing types, member declarations and JVM descriptors. Missing or changed declarations and new abstract methods on existing types fail the check. Ordinary additions appear separately. The synchronized modifier is ignored.
+- The final Maven command skips `test-compile` and runs baseline bytecode directly against the candidate to check linking and behavior. These checks cannot cover every downstream overload, reflection or serialization scenario.
 
-仓库内的 [JSON 往返测试](../../yangkit-data-json-codec/src/test/java/org/yangcentral/yangkit/data/codec/json/test/ReadOnlyJsonTest.java) 另行覆盖原入口、只读冷加载和完整命中下的字段顺序、有效属性、路径、两处独立的 URL 值及局部校验错误。无需外部界面工程。
+The [JSON round-trip test](../../yangkit-data-json-codec/src/test/java/org/yangcentral/yangkit/data/codec/json/test/ReadOnlyJsonTest.java) compares field order, effective properties, paths, independent URL values at two sites and local validation failures across original, cold read-only and full-hit loads. It runs without the external UI.
 
-## 复现回退和长跑
+## Reproduce rollback and soak tests
 
-在仓库根目录执行。以下命令默认使用匿名模型，可增加 `-Dschema.archive=/absolute/path/to/sample.zip` 测本地业务样本。样本与输出日志放在仓库外，避免在共享日志中打印业务模型。显式 GC 回收测试与长跑分开运行。
+Run from the repository root. Synthetic models are the default. Add `-Dschema.archive=/absolute/path/to/sample.zip` for a compatible local model. Keep the sample and logs outside the repository. Avoid printing business models to shared logs. Run explicit GC checks separately from the soak.
 
 ```sh
 mvn -pl yangkit-parser -am test -Dtest=SchemaRolloutTest,RepositoryConcurrencyTest \
@@ -104,7 +104,7 @@ mvn -pl yangkit-data-json-codec -am test -Dtest=ReadOnlyJsonTest \
   -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-长期测试使用 JDK 17。从仓库根目录导出当前提交，在独立目录构建，运行期间可在原工作区清理或重新编译。导出不包含未提交的更新。日志和退出码与测试源码放在同一个临时目录下。默认使用匿名模型，测试本地样本可先设置环境变量 `SCHEMA_ARCHIVE` 为 ZIP 的绝对路径。短跑可先设置 `SOAK_SECONDS=20` 和 `SOAK_PAUSE_MS=0`。长跑不主动触发 GC。
+Use JDK 17 for the soak. Export the current commit from the repository root and build it in isolation so the original workspace remains available for cleaning and recompilation. Uncommitted edits are excluded. The temporary directory holds sources, logs and exit code. To use a local sample, set `SCHEMA_ARCHIVE` to its absolute ZIP path. For a short run, set `SOAK_SECONDS=20` and `SOAK_PAUSE_MS=0`. The soak never forces GC.
 
 ```sh
 (
@@ -131,6 +131,6 @@ mvn -pl yangkit-data-json-codec -am test -Dtest=ReadOnlyJsonTest \
 )
 ```
 
-每轮使用原始模型加一个独立的版本标记模块，轮换同名同 revision 的三个默认值。后台读取旧模型，新模型校验通过后原子切换。每 17 轮注入一次失败模型，每 127 轮清理仓库。每分钟记录切换次数、被拒绝的候选、已回收及尚未回收的旧 Context、堆采样和仓库计数。单轮计入的时长上限为 10 秒，长时间休眠会延迟完成。
+Each iteration combines the base model with a separate marker module whose default rotates among three values while the name and revision stay fixed. A background reader uses the old model until the validated candidate is swapped in atomically. Every 17 iterations the test injects an invalid model. Every 127 iterations it clears the repository. Minute samples report swaps, rejections, collected and pending retired contexts, heap and cache counters. Each iteration contributes at most 10 seconds of active time, so host suspension delays completion.
 
-`finished24h` 只表示日志出现终态且累计运行达到 86,400 秒。还应核对进程退出码、断言、失败候选与回收计数，以及每小时 GC 后堆的低点和中位数。若旧版本积压、GC 后堆持续上升或产生跨版本读错，保留日志并停止推广。进程中断时最后一条记录可能仍是 running，应结合进程状态检查。
+`finished24h` means only that the log has a terminal record and at least 86,400 accumulated seconds. Check the process exit code, assertions, invalid candidate and collection counts, and hourly post-GC heap lows and medians. Preserve logs and stop rollout if retired contexts accumulate, post-GC heap rises steadily or reads cross versions. An interrupted process may leave a final `running` record. Verify process status as well.

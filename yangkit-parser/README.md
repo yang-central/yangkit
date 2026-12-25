@@ -18,11 +18,15 @@ add the maven dependency to your pom.xml
 <dependency>
             <groupId>io.github.yang-central.yangkit</groupId>
             <artifactId>yangkit-parser</artifactId>
-            <version>1.0.0</version>
+            <version>1.8.1</version>
         </dependency>
 ```
         
 ## How to use
+
+For the released 1.8.1 API, see the [developer guide](../docs/DEVELOPER_GUIDE.md#quick-start).
+The read-only compiler and source repository below require a build of
+`codex/schema-memory`.
 
 ### Experimental read-only compilation (M3.1)
 
@@ -133,4 +137,4 @@ ValidatorResult result = schemaContext.validate();
 //do anything using schemaContext
 ```
 ## Documentation
-[Javadoc](apidocs/index.html)
+[Build and read the API documentation](../docs/DEVELOPER_GUIDE.md#api-documentation)

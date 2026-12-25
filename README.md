@@ -6,6 +6,17 @@ Yangkit is a toolkit for YANG([RFC7950](https://datatracker.ietf.org/doc/html/rf
 
 Yangkit currently provides implemented and tested support for major parts of RFC 7950/6020, RFC 7951 JSON processing, RFC 8791 structure handling in selected paths, and RFC 9254 CBOR encoding.
 
+## Documentation
+
+- [Developer guide](docs/DEVELOPER_GUIDE.md) — build YangKit, run a complete JSON and YANG example with 1.8.1, and contribute tests.
+- [Schema memory design](docs/design/schema-memory.md) — inspect how grouping instances share definitions, compare measurements and review the 24-hour soak results.
+- [Migration and rollback guide](docs/design/schema-memory-migration.md) — choose a loader, publish a model version and rehearse rollback.
+- [Examples](yangkit-examples) — explore sample models and Java applications.
+
+The schema memory APIs are experimental on `codex/schema-memory`. Published
+1.8.1 artifacts use the original loading APIs. Each component below links
+to its module documentation and API examples.
+
 ## Yangkit components
 * [yangkit-parser](yangkit-parser/README.md): Parse YANG files and validate the parsed YANG modules
 * [yangkit-model-api](yangkit-model-api/README.md): The APIs for YANG model
@@ -177,9 +188,3 @@ Version 1.6.0 includes bug fixes and improvements:
 - ✨ Enhanced schema node lookup in XML codec
 - 🔄 Added shared `anydata` validation-context support across XML, JSON, Protocol Buffers, and CBOR codecs
 - 📚 Added comprehensive developer guide
-
-
-## Documentation
-Please see the JavaDoc in each component or visit:
-- Module-specific API documentation under each component's `apidocs/` directory
-- [Examples](yangkit-examples)

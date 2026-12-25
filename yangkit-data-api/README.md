@@ -180,4 +180,4 @@ like a container (a name/object pair); this is a behavior change from accepting 
 
 ## Documentation
 
-[Javadoc](apidocs/index.html)
+[Build and read the API documentation](../docs/DEVELOPER_GUIDE.md#api-documentation)
