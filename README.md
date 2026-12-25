@@ -35,7 +35,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-parser</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -44,7 +44,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-model-api</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -53,7 +53,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-model-impl</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -62,7 +62,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-xpath-api</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -71,7 +71,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-xpath-impl</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -80,7 +80,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-api</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -89,7 +89,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-impl</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -98,7 +98,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-json-codec</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -107,7 +107,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-xml-codec</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -116,7 +116,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-proto-codec</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -125,7 +125,7 @@ mvn clean install
 <dependency>
     <groupId>io.github.yang-central.yangkit</groupId>
     <artifactId>yangkit-data-cbor-codec</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
 </dependency>
 ```
 
@@ -140,6 +140,13 @@ mvn clean install
   - XML encoding/decoding with tested RFC 7950 Section 8 scenarios
   - Protocol Buffers encoding/decoding
   - CBOR encoding/decoding with tested RFC 9254 coverage for core scenarios - NEW in 1.5.0
+
+### 🆕 New in Version 1.8.1
+
+- Evaluate descendant `when` conditions before reporting missing data under `uses` or non-presence containers. Active `min-elements` constraints still apply ([#34](https://github.com/yang-central/yangkit/issues/34)).
+- Continue checking mandatory siblings if a `when` expression fails to evaluate.
+- Return XPath numbers from `enum-value()`, including numeric `NaN` for an empty node set or a non-enumeration first node.
+- Preserve a single top-level JSON data node when resolving absolute `leafref` paths. See [JSON document roots](yangkit-data-json-codec/README.md#json-document-roots) for the resulting tree and serialized form ([#49](https://github.com/yang-central/yangkit/issues/49)).
 
 ### 🆕 New in Version 1.8.0
 

@@ -35,8 +35,8 @@ public class AnyDataDataJsonCodec extends YangDataJsonCodec<Anydata, AnyDataData
             return (AnyDataData) YangDataBuilderFactory.getBuilder().getYangData(getSchemaNode(), null);
         }
         YangDataDocumentJsonCodec documentJsonCodec = new YangDataDocumentJsonCodec(payloadSchemaContext);
-        YangDataDocument dataDocument = documentJsonCodec.deserialize(element, validatorResultBuilder,
-                getAnydataValidationContextResolver());
+        YangDataDocument dataDocument = documentJsonCodec.deserializeDocument(element, validatorResultBuilder,
+                getAnydataValidationContextResolver(), true);
         return (AnyDataData) YangDataBuilderFactory.getBuilder().getYangData(getSchemaNode(), dataDocument);
     }
 

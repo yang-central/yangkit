@@ -37,7 +37,6 @@ import java.util.*;
 public class YangDataDocumentJsonCodec implements YangDataDocumentCodec<JsonNode> {
 
     private YangSchemaContext yangSchemaContext;
-    private AnydataValidationContextResolver anydataValidationContextResolver;
 
     public YangDataDocumentJsonCodec(YangSchemaContext yangSchemaContext) {
         this.yangSchemaContext = yangSchemaContext;
@@ -57,10 +56,16 @@ public class YangDataDocumentJsonCodec implements YangDataDocumentCodec<JsonNode
     @Override
     public YangDataDocument deserialize(JsonNode element, ValidatorResultBuilder validatorResultBuilder,
                                         AnydataValidationContextResolver resolver) {
+        return deserializeDocument(element, validatorResultBuilder, resolver, false);
+    }
+
+    // An embedded anydata payload has its own document root. Its children and
+    // validation paths remain relative to that root, as in the XML codec.
+    YangDataDocument deserializeDocument(JsonNode element, ValidatorResultBuilder validatorResultBuilder,
+                                         AnydataValidationContextResolver resolver, boolean embedded) {
         if (element.isNull()) {
             return null;
         }
-        this.anydataValidationContextResolver = resolver;
         int size = 0;
         Iterator<String> fields = element.fieldNames();
         String field = null;
@@ -81,14 +86,20 @@ public class YangDataDocumentJsonCodec implements YangDataDocumentCodec<JsonNode
             return null;
         }
         QName qName = JsonCodecUtil.getQNameFromJsonField(field,yangSchemaContext);
-        if(qName == null){
+        // A bare RFC 7951 data member belongs in the data tree. Treating it as
+        // the document envelope would drop the first step of absolute XPath paths.
+        boolean bareData = !embedded && qName != null
+                && !JsonCodecUtil.IETF_RESTCONF_NAMESPACE.equals(qName.getNamespace().toString())
+                && yangSchemaContext.getDataNodeChild(qName) != null;
+        if (bareData || qName == null) {
             qName = new QName(JsonCodecUtil.IETF_RESTCONF_NAMESPACE,
                     JsonCodecUtil.IETF_RESTCONF_MODULE_NAME,"data");
         }
         YangDataDocument yangDataDocument = new YangDataDocumentImpl(qName, yangSchemaContext, element.toString());
 
-        validatorResultBuilder.merge(JsonCodecUtil.buildChildrenData(yangDataDocument, element.get(field),
-                anydataValidationContextResolver));
+        JsonNode children = bareData ? element : element.get(field);
+        validatorResultBuilder.merge(JsonCodecUtil.buildChildrenData(yangDataDocument, children,
+                resolver));
         return yangDataDocument;
     }
 

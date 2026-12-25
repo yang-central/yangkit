@@ -200,6 +200,11 @@ public class AnydataValidationOptionsJsonCodecTest {
     public void validateAnydataInKeyedListRebasesFullErrorPath() throws Exception {
         String json = "{\"outer-anydata:anydata-wrapper\":{\"entry\":[{\"name\":\"x\","
                 + "\"payload-holder\":{\"payload-anydata:payload-root\":{\"value\":\"wrong\"}}}]}}";
+        assertKeyedPayloadErrorPaths(json);
+        assertKeyedPayloadErrorPaths("{\"ietf-restconf:data\":" + json + "}");
+    }
+
+    private void assertKeyedPayloadErrorPaths(String json) throws Exception {
         ValidatorResultBuilder validator = new ValidatorResultBuilder();
         YangDataDocument document = new YangDataDocumentJsonCodec(outerSchemaContext)
                 .deserialize(new ObjectMapper().readTree(json), validator,
@@ -210,10 +215,10 @@ public class AnydataValidationOptionsJsonCodecTest {
         ValidatorResult validationResult = document.validate();
         assertFalse(validationResult.isOk());
         assertTrue(validationResult.getRecords().stream().anyMatch(record ->
-                "/outer:entry[outer:name = 'x']/outer:payload-holder/payload:value"
+                "/outer:anydata-wrapper/outer:entry[outer:name = 'x']/outer:payload-holder/payload:value"
                         .equals(String.valueOf(record.getErrorPath()))), validationResult.toString());
         assertTrue(validationResult.getRecords().stream().anyMatch(record ->
-                "/outer:entry[outer:name = 'x']/outer:payload-holder"
+                "/outer:anydata-wrapper/outer:entry[outer:name = 'x']/outer:payload-holder"
                         .equals(String.valueOf(record.getErrorPath()))), validationResult.toString());
     }
 
